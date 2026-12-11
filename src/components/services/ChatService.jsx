@@ -8,7 +8,7 @@ import RateLimitService from './RateLimitService';
 
 class ChatService {
   /** Send a moderated chat message */
-  async sendMessage({ streamId, user, wallet, messageData, isBroadcaster }) {
+  async sendMessage({ streamId, user, wallet, messageData }) {
     if (!user) throw new Error('Please sign in to chat');
     if (!streamId) throw new Error('No active stream');
     
@@ -24,23 +24,18 @@ class ChatService {
     }
 
     // AI moderation
-    try {
-      const modResult = await base44.functions.invoke('aiModerateContent', {
-        content_type: 'chat_message',
-        content: messageContent,
-        stream_id: streamId,
-        user_email: user.email,
-        user_name: user.full_name || 'Anonymous',
-      });
-      if (!modResult.data?.approved) {
-        throw new Error(modResult.data?.reason || 'Message blocked');
-      }
-    } catch (modError) {
-      if (modError.message?.includes('blocked') || modError.message?.includes('banned')) throw modError;
-      // Fail open if moderation service is down
+    const moderation = await base44.functions.invoke('aiModerateContent', {
+      content_type: 'chat_message',
+      content: messageContent,
+      stream_id: streamId,
+      user_email: user.email,
+      user_name: user.full_name || 'Anonymous',
+    });
+    if (!moderation.data?.approved) {
+      throw new Error(moderation.data?.reason || 'Message blocked');
     }
 
-    return base44.entities.ChatMessage.create({
+    const message = {
       stream_id: streamId,
       sender_email: user.email,
       sender_name: user.full_name || 'Anonymous',
@@ -51,14 +46,42 @@ class ChatService {
       reply_to_id: messageData.reply_to_id || null,
       reply_to_content: messageData.reply_to_content || null,
       reply_to_sender: messageData.reply_to_sender || null,
-    });
+    };
+    let saved;
+    try {
+      saved = await base44.entities.ChatMessage.create(message);
+    } catch (error) {
+      if (!['PGRST204', '42703'].includes(error.code) &&
+          !(error.code === '23502' && error.message?.includes('"user_email"'))) throw error;
+      saved = await base44.entities.ChatMessage.create({
+        stream_id: streamId,
+        user_email: user.email,
+        message: messageContent,
+      });
+    }
+    return this.normalizeMessage(saved);
+  }
+
+  normalizeMessage(message) {
+    const senderEmail = message.sender_email || message.user_email;
+    return {
+      ...message,
+      sender_email: senderEmail,
+      sender_name: message.sender_name || senderEmail?.split('@')[0] || 'Viewer',
+      message_type: message.message_type || 'text',
+    };
+  }
+
+  async list(streamId) {
+    const rows = await base44.entities.ChatMessage.filter({ stream_id: streamId }, '-created_date', STREAM.MAX_CHAT_BUFFER);
+    return rows.reverse().map(message => this.normalizeMessage(message));
   }
 
   /** Create an optimistic message for instant UI feedback */
   createOptimisticMessage({ streamId, user, messageData, wallet }) {
     const messageContent = typeof messageData === 'string' ? messageData : messageData.message;
     return {
-      id: `optimistic-${Date.now()}`,
+      id: `optimistic-${crypto.randomUUID()}`,
       stream_id: streamId,
       sender_email: user.email,
       sender_name: user.full_name || 'Anonymous',
@@ -75,7 +98,7 @@ class ChatService {
     return base44.entities.ChatMessage.subscribe(
       (event) => {
         if (event.type === 'create' && event.data?.stream_id === streamId) {
-          onNewMessage(event.data);
+          onNewMessage(this.normalizeMessage(event.data));
         }
       },
       { filter: `stream_id=eq.${streamId}`, channel: `chat-${streamId}` }

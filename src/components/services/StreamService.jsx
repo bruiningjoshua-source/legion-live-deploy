@@ -37,10 +37,12 @@ class StreamService {
       ended_at: new Date().toISOString(),
     });
 
-    await base44.entities.Creator.update(creator.id, {
-      is_live: false,
-      current_stream_id: null,
-    });
+    if (stream.creator_id) {
+      await base44.entities.Creator.update(stream.creator_id, {
+        is_live: false,
+        current_stream_id: null,
+      }).catch(error => console.error('[StreamService] Creator cleanup failed:', error));
+    }
 
     // Finalize PK battle if active
     if (stream.stream_type === 'pk_battle' && pkBattle && pkBattle.status !== 'completed') {
@@ -52,12 +54,12 @@ class StreamService {
         status: 'completed',
         ended_at: new Date().toISOString(),
         winner_creator_id: isTie ? '' : (hostWon ? pkBattle.host_creator_id : pkBattle.opponent_creator_id),
-      });
+      }).catch(error => console.error('[StreamService] PK cleanup failed:', error));
       // Update PK win/loss for host (only if not a tie)
       if (!isTie && pkBattle.host_creator_id) {
         const pkField = hostWon ? 'pk_wins' : 'pk_losses';
         await base44.entities.Creator.update(pkBattle.host_creator_id, {
-          [pkField]: (creator[pkField] || 0) + 1,
+          [pkField]: (creator?.[pkField] || 0) + 1,
         }).catch(e => console.error('[StreamService] PK host stat update failed:', e));
       }
       // Update PK win/loss for opponent (only if not a tie)
@@ -78,7 +80,7 @@ class StreamService {
 
     // Finalize broadcaster earnings
     try {
-      const earnings = await base44.entities.BroadcasterEarnings.filter({ creator_id: creator.id, stream_id: stream.id }, null, 1);
+      const earnings = stream.creator_id ? await base44.entities.BroadcasterEarnings.filter({ creator_id: stream.creator_id, stream_id: stream.id }, null, 1) : [];
       if (earnings[0]) {
         await base44.entities.BroadcasterEarnings.update(earnings[0].id, {
           session_end_time: new Date().toISOString(),
@@ -96,7 +98,7 @@ class StreamService {
         stream_id: stream.id,
         sender_email: 'system',
         sender_name: 'System',
-        message: `${creator.display_name || 'The host'} ended the stream. Thanks for watching!`,
+        message: `${creator?.display_name || 'The host'} ended the stream. Thanks for watching!`,
         message_type: 'system',
       });
     } catch (e) {}

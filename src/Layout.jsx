@@ -240,7 +240,7 @@ export default function Layout({ children, currentPageName }) {
       
       {/* Theme variables are now in globals.css */}
       
-      {currentPageName !== 'VideoEditor' && (
+      {!['VideoEditor', 'WatchStream', 'WatchMarketplaceLive'].includes(currentPageName) && (
         <Navbar user={user} wallet={wallet} currentPageName={currentPageName} onOpenShieldMenu={() => setShowShieldMenu(true)} />
       )}
       
@@ -271,7 +271,7 @@ export default function Layout({ children, currentPageName }) {
         </Suspense>
       </main>
       
-      {!['GoLive', 'WatchStream', 'VideoEditor'].includes(currentPageName) && <BottomNav />}
+      {!['GoLive', 'WatchStream', 'WatchMarketplaceLive', 'VideoEditor'].includes(currentPageName) && <BottomNav />}
       
       <InstallPrompt />
       
