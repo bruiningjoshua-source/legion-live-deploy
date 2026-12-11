@@ -548,6 +548,21 @@ export default function WatchStream() {
     };
   }, [stream?.status, streamId, localBroadcast, userPending, user?.email]);
 
+  // Host heartbeat: the stream reaper ends streams with no heartbeat for ~90s.
+  // GoLive only beats until it navigates here, so the broadcasting host must
+  // keep beating from the live room or viewers get "Stream Ended" ~2 min in.
+  const isBroadcasting = !!localBroadcast;
+  useEffect(() => {
+    if (!isBroadcasting || stream?.status !== 'live' || !streamId) return;
+    const ping = () => {
+      Promise.resolve(base44.rpc('stream_heartbeat', { p_stream_id: streamId }))
+        .then(() => {}, () => {});
+    };
+    ping();
+    const interval = setInterval(ping, 30000);
+    return () => clearInterval(interval);
+  }, [isBroadcasting, stream?.status, streamId]);
+
   useEffect(() => {
     const mediaStream = localBroadcast || liveStream;
     liveStreamRef.current = mediaStream;
