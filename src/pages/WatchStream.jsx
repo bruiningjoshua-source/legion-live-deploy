@@ -51,6 +51,7 @@ export default function WatchStream() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { minimize } = useMiniPlayer();
+  const { data: user } = useCurrentUser();
 
   const [showGiftPanel, setShowGiftPanel] = useState(false);
   const [showChat, setShowChat] = useState(true);
@@ -163,7 +164,6 @@ export default function WatchStream() {
     }
   }, [streamId, queryClient]);
 
-  const { data: user } = useCurrentUser();
   const { data: stream, isLoading: streamLoading } = useStream(streamId);
   const { data: creator } = useCreator(stream?.creator_id);
   const { data: opponentCreator } = useCreator(stream?.pk_opponent_id);
