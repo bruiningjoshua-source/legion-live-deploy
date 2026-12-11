@@ -17,6 +17,7 @@ class ZegoStreamingService {
     this.roomId = null;
     this.userId = null;
     this.localStream = null;
+    this.localSource = null;
     this.screenStream = null;
     this.remoteStreams = new Map();   // streamID → MediaStream
     this.remoteUserMap = new Map();   // streamID → { userId, userName }
@@ -26,6 +27,7 @@ class ZegoStreamingService {
     this.isPublishing = false;
     this.isScreenSharing = false;
     this.publishStreamId = null;   // Track the actual publish stream ID (BUG-2 fix)
+    this.finishPendingPublish = null;
     this.currentCamera = null;
     this.cameras = [];
     this.microphones = [];
@@ -118,7 +120,11 @@ class ZegoStreamingService {
 
       if (updateType === 'ADD') {
         for (const stream of streamList) {
-          await this._playRemoteStream(stream.streamID, stream.user);
+          try {
+            await this._playRemoteStream(stream.streamID, stream.user);
+          } catch {
+            this._notifyRoomEvent({ type: 'remoteStreamFailed', streamId: stream.streamID });
+          }
         }
       } else if (updateType === 'DELETE') {
         for (const stream of streamList) {
@@ -155,10 +161,13 @@ class ZegoStreamingService {
     // ── Publisher state ──
     this.engine.on('publisherStateUpdate', (result) => {
       console.log('[Zego] Publisher state:', result.state, result.errorCode);
+      if (result.streamID !== this.publishStreamId) return;
       if (result.state === 'PUBLISHING') {
         this.isPublishing = true;
+        this.finishPendingPublish?.();
       } else if (result.state === 'NO_PUBLISH') {
         this.isPublishing = false;
+        this.finishPendingPublish?.(new Error(`Could not publish the broadcast (Zego ${result.errorCode}).`));
       }
     });
 
@@ -194,6 +203,8 @@ class ZegoStreamingService {
       userName: userName || userId
     }, { userUpdate: true });
 
+    if (!result) throw new Error('Could not join the broadcast room.');
+
     console.log('[Zego] Logged in successfully:', result);
     return result;
   }
@@ -216,35 +227,32 @@ class ZegoStreamingService {
 
     const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 
-    // Audio-only mode (audio rooms): no camera at all, just the mic.
-    if (config.audioOnly) {
-      const audioConfig = { ANS: true, AGC: true, AEC: true };
-      if (config.microphoneId) audioConfig.deviceID = config.microphoneId;
-      this.localStream = await this.engine.createStream({ camera: { video: false, audio: audioConfig } });
-      this.isAudioOnly = true;
-      console.log('[Zego] Local AUDIO-ONLY stream created');
-      return this.localStream;
-    }
-
     const cameraConfig = {
-      video: {
-        width: config.width || (isMobile ? 480 : 720),
-        height: config.height || (isMobile ? 854 : 1280),
-        frameRate: config.frameRate || (isMobile ? 24 : 30),
-        bitRate: config.bitRate || (isMobile ? 600 : 1200)
-      },
-      audio: {
-        ANS: true,    // noise suppression
-        AGC: true,    // auto gain
-        AEC: true     // echo cancellation
-      }
+      video: !config.audioOnly,
+      audio: true,
+      ANS: true,
+      AGC: true,
+      AEC: true,
+      videoQuality: 4,
+      width: config.width || (isMobile ? 480 : 720),
+      height: config.height || (isMobile ? 854 : 1280),
+      frameRate: config.frameRate || (isMobile ? 24 : 30),
+      bitrate: config.bitRate || (isMobile ? 600 : 1200)
     };
 
-    // If a specific camera or mic was selected, include it
-    if (config.cameraId) cameraConfig.camera = { deviceID: config.cameraId };
-    if (config.microphoneId) cameraConfig.audio.deviceID = config.microphoneId;
+    if (config.cameraId) cameraConfig.videoInput = config.cameraId;
+    if (config.microphoneId) cameraConfig.audioInput = config.microphoneId;
 
-    this.localStream = await this.engine.createStream({ camera: cameraConfig });
+    this.localSource = config.source || null;
+    this.localStream = await this.engine.createStream(config.source
+      ? { custom: { source: config.source, bitrate: cameraConfig.bitrate } }
+      : { camera: cameraConfig });
+    if (!this.localStream.getAudioTracks().some(track => track.readyState === 'live')) {
+      throw new Error('No microphone audio was captured. Check your microphone and try again.');
+    }
+    if (!config.audioOnly && !this.localStream.getVideoTracks().some(track => track.readyState === 'live')) {
+      throw new Error('No camera video was captured. Check your camera and try again.');
+    }
     console.log('[Zego] Local stream created');
     return this.localStream;
   }
@@ -252,9 +260,39 @@ class ZegoStreamingService {
   async startPublishing(streamId) {
     if (!this.localStream) throw new Error('No local stream');
 
-    this.publishStreamId = streamId; // BUG-2 fix: track the actual publish stream ID
-    await this.engine.startPublishingStream(streamId, this.localStream);
-    this.isPublishing = true;
+    if (this.finishPendingPublish) throw new Error('A broadcast is already starting.');
+
+    const engine = this.engine;
+    this.publishStreamId = streamId;
+    try {
+      await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          this.finishPendingPublish?.(new Error('The broadcast connection timed out. Try going live again.'));
+        }, 15000);
+        this.finishPendingPublish = (error) => {
+          clearTimeout(timeout);
+          this.finishPendingPublish = null;
+          if (error) reject(error);
+          else resolve();
+        };
+        try {
+          if (!engine.startPublishingStream(streamId, this.localStream)) {
+            this.finishPendingPublish?.(new Error('Could not start sending camera and microphone to the broadcast.'));
+          }
+        } catch (error) {
+          this.finishPendingPublish?.(error);
+        }
+      });
+    } catch (error) {
+      if (this.publishStreamId === streamId && !this._leaving) {
+        this.publishStreamId = null;
+        this.isPublishing = false;
+        try { engine.stopPublishingStream(streamId); } catch (stopError) {
+          console.warn('[Zego] Could not stop failed publish:', stopError);
+        }
+      }
+      throw error;
+    }
     this._startStatsMonitor();
     StreamHealth.start(this);
     console.log('[Zego] Publishing stream:', streamId);
@@ -262,7 +300,9 @@ class ZegoStreamingService {
   }
 
   async stopPublishing() {
-    if (!this.engine || !this.isPublishing) return;
+    const pendingPublish = !!this.finishPendingPublish;
+    this.finishPendingPublish?.(new Error('Broadcast startup was cancelled.'));
+    if (!this.engine || (!this.isPublishing && !pendingPublish)) return;
     try {
       // BUG-2 fix: use the actual publish stream ID, not the room ID
       const sid = this.publishStreamId || this.roomId || '';
@@ -575,6 +615,8 @@ class ZegoStreamingService {
   async leave() {
     if (this._leaving) return; // Prevent concurrent leave calls
     this._leaving = true;
+    const pendingPublish = !!this.finishPendingPublish;
+    this.finishPendingPublish?.(new Error('Broadcast startup was cancelled.'));
 
     // Cancel any pending reconnect immediately
     if (this._reconnectTimeout) {
@@ -590,7 +632,7 @@ class ZegoStreamingService {
     const engine = this.engine; // Capture ref in case it's nulled during async ops
 
     // Stop publishing — BUG-2 fix: use tracked publishStreamId
-    if (this.isPublishing && engine) {
+    if ((this.isPublishing || pendingPublish) && engine) {
       const sid = this.publishStreamId || this.roomId || '';
       try { engine.stopPublishingStream(sid); } catch (e) {
         console.warn('[Zego] stopPublishing error:', e.message);
@@ -614,6 +656,7 @@ class ZegoStreamingService {
       }
       try { this.localStream.getTracks().forEach(t => { t.stop(); t.enabled = false; }); } catch (e) {}
     }
+    this.localSource?.getTracks().forEach(track => track.stop());
 
     // Stop all remote streams
     if (engine) {
@@ -633,6 +676,7 @@ class ZegoStreamingService {
     }
 
     this.localStream = null;
+    this.localSource = null;
     this.screenStream = null;
     this.isPublishing = false;
     this.isScreenSharing = false;

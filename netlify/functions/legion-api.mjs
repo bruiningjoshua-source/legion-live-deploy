@@ -11,11 +11,7 @@ function isAllowedAdmin(email) {
   return ADMIN_ALLOWLIST.has(email?.toLowerCase().trim());
 }
 
-const json = (statusCode, body) => ({
-  statusCode,
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify(body),
-});
+const json = (status, body, headers) => Response.json(body, { status, headers });
 
 // ─── ZegoCloud token (token04) generation ──────────────────────────────────
 const aesGcmEncrypt = (plainText, key) => {
@@ -67,7 +63,7 @@ const generateZegoSignature = (appId, serverSecret) => {
 const getSupabaseUrl = () => process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
 
 // User-context client: queries run as the signed-in user with RLS enforced.
-const getSupabase = (event) => {
+const getSupabase = (request) => {
   const url = getSupabaseUrl();
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_KEY || process.env.VITE_SUPABASE_ANON_KEY;
 
@@ -78,7 +74,7 @@ const getSupabase = (event) => {
   return createClient(url, key, {
     global: {
       headers: {
-        Authorization: event.headers.authorization || event.headers.Authorization || `Bearer ${key}`,
+        Authorization: request.headers.get('authorization') || `Bearer ${key}`,
       },
     },
   });
@@ -97,8 +93,8 @@ const getServiceClient = () => {
   });
 };
 
-const getCurrentUser = async (supabase, event) => {
-  const authorization = event.headers.authorization || event.headers.Authorization;
+const getCurrentUser = async (supabase, request) => {
+  const authorization = request.headers.get('authorization');
   if (!authorization) return null;
   const token = authorization.replace(/^Bearer\s+/i, '');
   const { data } = await supabase.auth.getUser(token);
@@ -1219,7 +1215,8 @@ Content to analyze: "${content?.slice(0, 800)}"
 
 Return JSON: {"status":"approved"|"warning"|"violation","category":"none"|"sexual"|"minor_safety"|"hard_drugs"|"extremism"|"lgbtq_promotion"|"doxxing"|"harassment"|"other","confidence":0.0-1.0,"reason":"brief explanation"}`;
 
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      const baseUrl = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
+      const res = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openaiKey}` },
         body: JSON.stringify({
@@ -1690,7 +1687,8 @@ Creator: ${user.email}. ${memory?.conversation_summary ? `Context: ${memory.conv
 Be concise, warm, and actionable. You help creators grow their audience, earn more, and improve streams.
 Reply directly and conversationally — no JSON, no preamble, just your response.`;
 
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
+    const baseUrl = process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com';
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/v1/messages`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -2036,7 +2034,8 @@ Reply directly and conversationally — no JSON, no preamble, just your response
     if (!openaiKey || !message) return json(200, { approved: true, flagged: false });
 
     try {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      const baseUrl = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
+      const res = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openaiKey}` },
         body: JSON.stringify({
@@ -2647,11 +2646,11 @@ const RATE_LIMITS = {
 const DEFAULT_LIMIT = [120, 60];   // generic per-user ceiling
 const ANON_LIMIT    = [40, 60];    // stricter for unauthenticated callers
 
-async function checkRateLimit(admin, fnName, user, event) {
+async function checkRateLimit(admin, fnName, user, request) {
   const [max, windowSec] = RATE_LIMITS[fnName] || DEFAULT_LIMIT;
   // Identify the caller: signed-in email, else client IP.
-  const ip = (event.headers?.['x-nf-client-connection-ip']
-           || event.headers?.['x-forwarded-for']
+  const ip = (request.headers.get('x-nf-client-connection-ip')
+           || request.headers.get('x-forwarded-for')
            || 'unknown').split(',')[0].trim();
   const identity = user?.email ? `email:${user.email}` : `ip:${ip}`;
   const key = `${identity}:${fnName}`;
@@ -2670,11 +2669,12 @@ async function checkRateLimit(admin, fnName, user, event) {
   }
 }
 
-export const handler = async (event) => {
+export default async (request) => {
   // ── Steam OpenID return (GET redirect) ──
-  if (event.httpMethod === 'GET' && event.queryStringParameters?.steam_return) {
+  const query = new URL(request.url).searchParams;
+  if (request.method === 'GET' && query.get('steam_return')) {
     try {
-      const qp = event.queryStringParameters;
+      const qp = Object.fromEntries(query);
       const email = qp.email;
       // Verify the assertion with Steam
       const verifyParams = new URLSearchParams(qp);
@@ -2695,41 +2695,39 @@ export const handler = async (event) => {
         }, { onConflict: 'user_email,platform' });
         // Kick off a sync in the background (best-effort)
         try { await handlers.steamSync({ admin, user: { email }, params: { steamId } }); } catch (_) {}
-        return { statusCode: 302, headers: { Location: `${site}/Settings?steam=linked` }, body: '' };
+        return Response.redirect(`${site}/Settings?steam=linked`);
       }
-      return { statusCode: 302, headers: { Location: `${site}/Settings?steam=error` }, body: '' };
+      return Response.redirect(`${site}/Settings?steam=error`);
     } catch (e) {
       const site = process.env.PUBLIC_SITE_URL || 'https://legion-live.netlify.app';
-      return { statusCode: 302, headers: { Location: `${site}/Settings?steam=error` }, body: '' };
+      return Response.redirect(`${site}/Settings?steam=error`);
     }
   }
 
-  if (event.httpMethod !== 'POST') return json(405, { error: 'Method not allowed' });
+  if (request.method !== 'POST') return json(405, { error: 'Method not allowed' });
 
   try {
-    const { functionName, params } = JSON.parse(event.body || '{}');
+    const { functionName, params } = JSON.parse((await request.text()) || '{}');
     if (!functionName) return json(400, { error: 'functionName is required' });
 
     const handler = handlers[functionName];
     if (!handler) return json(404, { error: `No Netlify route for ${functionName}` });
 
-    const supabase = getSupabase(event);
+    const supabase = getSupabase(request);
     const admin = getServiceClient();
-    const user = await getCurrentUser(supabase, event);
+    const user = await getCurrentUser(supabase, request);
 
     // Rate limit before running the handler.
-    const rl = await checkRateLimit(admin, functionName, user, event);
+    const rl = await checkRateLimit(admin, functionName, user, request);
     if (!rl.ok) {
-      return {
-        statusCode: 429,
-        headers: { 'Content-Type': 'application/json', 'Retry-After': String(rl.retryAfter || 60) },
-        body: JSON.stringify({ error: 'Too many requests. Please slow down.', retryAfter: rl.retryAfter }),
-      };
+      return json(429, { error: 'Too many requests. Please slow down.', retryAfter: rl.retryAfter }, {
+        'Retry-After': String(rl.retryAfter || 60),
+      });
     }
 
-    const result = await handler({ supabase, admin, user, params, event });
+    const result = await handler({ supabase, admin, user, params });
 
-    if (result?.statusCode) return result;
+    if (result instanceof Response) return result;
     return json(200, result);
   } catch (error) {
     return json(500, { error: error.message || 'Function failed' });

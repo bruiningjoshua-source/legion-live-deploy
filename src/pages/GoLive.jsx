@@ -70,6 +70,8 @@ export default function GoLive() {
   const [showGameSelect, setShowGameSelect] = useState(false);
   const [gameDeviceMode, setGameDeviceMode] = useState('mobile');
   const videoRef = useRef(null);
+  const handedOffPreview = useRef(null);
+  const startingStream = useRef(null);
   const navigate = useNavigate();
 
   const { data: user } = useQuery({
@@ -121,15 +123,16 @@ export default function GoLive() {
       el.playsInline = true;
       el.play().catch(() => {});
     }
-  }, [cameraStream]);
+  }, [cameraStream, streamType]);
 
   // Stop camera on unmount + shutdown production engine
   useEffect(() => {
     return () => {
-      cameraStream?.getTracks().forEach(t => t.stop());
-      Orchestrator.shutdown();
+      if (cameraStream !== handedOffPreview.current) cameraStream?.getTracks().forEach(t => t.stop());
     };
   }, [cameraStream]);
+
+  useEffect(() => () => Orchestrator.shutdown(), []);
 
   // Boot production engine when camera is ready
   useEffect(() => {
@@ -143,8 +146,12 @@ export default function GoLive() {
 
   const requestCamera = async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ 
-        video: { facingMode: 'user' }, 
+      if (!navigator.mediaDevices?.getUserMedia) {
+        toast.error('Open Legion Live over HTTPS in your browser to use the camera and microphone.');
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: streamType !== 'audio_live' && { facingMode: 'user' },
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
       });
       setCameraStream(stream);
@@ -216,12 +223,13 @@ export default function GoLive() {
          category: effectiveCategory,
          stream_type: streamType === 'game_live' ? 'solo' : streamType,
          platform_type: platformType,
-         status: 'live',
+         status: 'scheduled',
          viewer_count: 0,
          peak_viewers: 0,
          total_gifts_received: 0,
          total_denarii_earned: 0,
        });
+      startingStream.current = stream;
 
       // Initialize ZegoCloud
       const userId = user.email.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 32);
@@ -232,17 +240,20 @@ export default function GoLive() {
       const { appId: ZEGO_APP_ID, token, serverUrl } = tokenResponse.data || {};
       if (!ZEGO_APP_ID || !token) throw new Error('Invalid token response');
 
-      // Stop preview camera BEFORE Zego opens its own camera.
-      // On iOS/Android holding two getUserMedia handles causes the second to fail silently.
-      if (cameraStream) {
+      const previewHasVideo = cameraStream?.getVideoTracks().some(track => track.readyState === 'live');
+      const previewHasAudio = cameraStream?.getAudioTracks().some(track => track.readyState === 'live');
+      const source = previewHasAudio && previewHasVideo !== isAudioOnly ? cameraStream : null;
+      if (cameraStream && !source) {
         cameraStream.getTracks().forEach(t => t.stop());
-        setCameraStream(null); // clear ref so cleanup useEffect doesn't double-stop
+        setCameraStream(null);
       }
 
       await ZegoService.initialize(ZEGO_APP_ID, serverUrl);
       await ZegoService.loginRoom(stream.id, userId, user.full_name || 'Host', token);
-      await ZegoService.createLocalStream({ audioOnly: isAudioOnly });
+      await ZegoService.createLocalStream({ audioOnly: isAudioOnly, source });
+      handedOffPreview.current = source;
       await ZegoService.startPublishing(stream.id);
+      const liveStream = await base44.entities.Stream.update(stream.id, { status: 'live' });
 
       // Set creator live
       await base44.entities.Creator.update(creatorId, { is_live: true, current_stream_id: stream.id });
@@ -267,17 +278,23 @@ export default function GoLive() {
         message_type: 'system'
       }).catch(() => {});
 
-      return stream;
+      return liveStream;
     },
-    onSuccess: (stream) => navigate(createPageUrl(`WatchStream?id=${stream.id}`)),
+    onSuccess: (stream) => {
+      startingStream.current = null;
+      navigate(createPageUrl(`WatchStream?id=${stream.id}`));
+    },
     onError: async (error) => {
       console.error('[GoLive] Failed:', error.message);
-      ZegoService.leave().catch(() => {});
-      const cId = creator?.id;
-      if (cId) {
-        const stale = await base44.entities.Stream.filter({ creator_id: cId, status: 'live' }, '-created_date', 10).catch(() => []);
-        for (const s of stale) await base44.entities.Stream.update(s.id, { status: 'ended', viewer_count: 0 }).catch(() => {});
-        await base44.entities.Creator.update(cId, { is_live: false, current_stream_id: null }).catch(() => {});
+      const failedStream = startingStream.current;
+      if (failedStream) {
+        startingStream.current = null;
+        await ZegoService.leave().catch(() => {});
+        handedOffPreview.current = null;
+        setCameraStream(null);
+        setHasPermissions(false);
+        await base44.entities.Stream.update(failedStream.id, { status: 'ended', viewer_count: 0 }).catch(() => {});
+        await base44.entities.Creator.update(failedStream.creator_id, { is_live: false, current_stream_id: null }).catch(() => {});
       }
       toast.error(error.message || 'Failed to start stream.');
     }
@@ -358,7 +375,7 @@ export default function GoLive() {
           {/* Close + Flip row */}
           <div className="flex items-center justify-end px-4 mb-2">
             {streamType !== 'game_live' && streamType !== 'audio_live' && (
-              <button onClick={() => {
+              <button disabled={goLiveMutation.isPending} onClick={() => {
                 if (cameraStream) {
                   const tracks = cameraStream.getVideoTracks();
                   const current = tracks[0]?.getSettings()?.facingMode;
@@ -373,7 +390,7 @@ export default function GoLive() {
                 <FlipHorizontal className="w-4 h-4 text-white" />
               </button>
             )}
-            <button onClick={handleClose}
+            <button onClick={handleClose} disabled={goLiveMutation.isPending}
               className="w-9 h-9 rounded-full bg-black/40 backdrop-blur border border-white/10 flex items-center justify-center">
               <X className="w-4 h-4 text-white" />
             </button>

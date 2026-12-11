@@ -51,7 +51,7 @@ export default function WatchStream() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { minimize } = useMiniPlayer();
-  const { data: user } = useCurrentUser();
+  const { data: user, isPending: userPending } = useCurrentUser();
 
   const [showGiftPanel, setShowGiftPanel] = useState(false);
   const [showChat, setShowChat] = useState(true);
@@ -62,6 +62,8 @@ export default function WatchStream() {
   const [recentGifts, setRecentGifts] = useState([]);
   const lotteryGiftCallbackRef = useRef(null);
   const [liveStream, setLiveStream] = useState(null);
+  const [needsPlaybackGesture, setNeedsPlaybackGesture] = useState(false);
+  const [playbackError, setPlaybackError] = useState(null);
   const [ppvLocked, setPpvLocked] = useState(false);   // gated behind a PPV ticket
   const [floatingReactions, setFloatingReactions] = useState([]);
   const [showEndDialog, setShowEndDialog] = useState(false);
@@ -111,6 +113,11 @@ export default function WatchStream() {
   const [magicInitialTab, setMagicInitialTab] = useState('filters');
 
   const videoRef = useRef(null);
+  const [videoElement, setVideoElement] = useState(null);
+  const attachVideoElement = useCallback(element => {
+    videoRef.current = element;
+    setVideoElement(element);
+  }, []);
   const streamContainerRef = useRef(null);
   const liveStreamRef = useRef(null);
 
@@ -183,7 +190,8 @@ export default function WatchStream() {
     creatorSubscription?.status === 'active' ||
     creatorSubscription?.admin_activated ||
     (creator?.user_email === user?.email && user?.role === 'admin');
-  const isHost = user?.email === creator?.user_email;
+  const localBroadcast = ZegoService.publishStreamId === streamId ? ZegoService.getLocalStream() : null;
+  const isHost = !!(localBroadcast || (user?.email && user.email === creator?.user_email));
   const isModerator = !isHost && streamMods.some(m => m.email === user?.email);
   const canModerate = isHost || isModerator;
 
@@ -455,18 +463,16 @@ export default function WatchStream() {
   }, [streamId, queryClient]);
 
   // Zego viewer
-  const zegoInitAttempted = useRef(false);
   useEffect(() => {
+    if (stream?.status !== 'live' || !streamId || localBroadcast || userPending) return;
     let mounted = true;
-    // Wait until creator loads before deciding viewer vs host
-    // Without this, zegoInitAttempted locks in viewer mode before isHost resolves
-    if (stream?.status !== 'live' || !streamId) return;
-    if (creator === undefined) return; // still loading — wait
-    if (isHost) return; // Host has own Zego session from GoLive page
-    if (zegoInitAttempted.current) return;
-    zegoInitAttempted.current = true;
+    let roomStarted = false;
+    let unsubscribe;
+    setRoomJoined(false);
+    setPlaybackError(null);
+    setLiveStream(null);
     const init = async () => {
-      const viewerId = user?.email?.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 32) || `viewer_${Date.now()}`;
+      const viewerId = `viewer_${crypto.randomUUID().replaceAll('-', '')}`;
       let res;
       try {
         res = await base44.functions.invoke('generateZegoToken', { roomId: streamId, userId: viewerId, role: 'audience' });
@@ -482,28 +488,19 @@ export default function WatchStream() {
       const payload = res.data || {};
       if (payload.code === 'PPV_TICKET_REQUIRED') { setPpvLocked(true); return; }
       const { appId, token, serverUrl } = payload;
-      if (!appId || !token) { setLiveStream(true); return; }
+      if (!appId || !token) throw new Error('No broadcast room token was returned.');
       await ZegoService.initialize(appId, serverUrl);
       if (!mounted) return;
-      await ZegoService.loginRoom(streamId, viewerId, user?.full_name || 'Viewer', token);
-      if (!mounted) return;
-      setRoomJoined(true); // guest-publish effect waits on this — avoids
-      // calling startPublishing before loginRoom has actually completed.
-      ZegoService.onRoomEvent((event) => {
-        if (event.type === 'remoteStreamAdded') {
-          const { remoteStream } = event;
-          if (!mounted) return;
-          liveStreamRef.current = remoteStream;
-          setLiveStream(remoteStream);
-          if (videoRef.current) {
-            videoRef.current.srcObject = remoteStream;
-            videoRef.current.muted = false;
-            videoRef.current.playsInline = true;
-            videoRef.current.play().catch(() => {});
-          }
+      unsubscribe = ZegoService.onRoomEvent((event) => {
+        if (!mounted) return;
+        if (event.type === 'remoteStreamAdded' && event.streamId === streamId) {
+          setPlaybackError(null);
+          setLiveStream(event.remoteStream);
         }
-        if (event.type === 'remoteStreamRemoved') {
-          if (videoRef.current) videoRef.current.srcObject = null;
+        if (event.type === 'remoteStreamFailed' && event.streamId === streamId) {
+          setPlaybackError('Could not play the broadcast. Refresh to try again.');
+        }
+        if (event.type === 'remoteStreamRemoved' && event.streamId === streamId) {
           setLiveStream(null);
         }
         if (event.type === 'userUpdate' && Array.isArray(event.userList)) {
@@ -523,54 +520,56 @@ export default function WatchStream() {
         if (event.type === 'roomState' && event.state === 'DISCONNECTED') {
           queryClient.invalidateQueries({ queryKey: ['stream', streamId] });
         }
-        if (event.type === 'streamUpdate' && event.updateType === 'DELETE') {
+        if (event.type === 'streamUpdate' && event.updateType === 'DELETE' &&
+            event.streamList.some(item => item.streamID === streamId)) {
           queryClient.invalidateQueries({ queryKey: ['stream', streamId] });
-          ZegoService.leave().catch(() => {});
         }
       });
-      // Pull any streams already in the room (host started before viewer joined)
-      if (mounted) await ZegoService.getRemoteStreams();
+      roomStarted = true;
+      await ZegoService.loginRoom(streamId, viewerId, user?.full_name || 'Viewer', token);
+      if (!mounted) return;
+      setRoomJoined(true);
+      const remoteStreams = await ZegoService.getRemoteStreams();
+      const hostStream = remoteStreams.find(item => item.streamId === streamId)?.stream;
+      if (mounted && hostStream) {
+        setPlaybackError(null);
+        setLiveStream(hostStream);
+      }
     };
-    init().catch(err => { console.error('[WatchStream] Join failed:', err); });
+    init().catch(err => {
+      if (!mounted) return;
+      console.error('[WatchStream] Join failed:', err);
+      setPlaybackError('Could not connect to the broadcast. Refresh to try again.');
+    });
     return () => {
       mounted = false;
-      zegoInitAttempted.current = false;
-      ZegoService.leave().catch(() => {});
+      unsubscribe?.();
+      if (roomStarted) ZegoService.leave().catch(() => {});
       document.body.classList.remove('fullscreen-lock');
     };
-  }, [stream?.status, streamId, isHost, creator?.id]);
+  }, [stream?.status, streamId, localBroadcast, userPending, user?.email]);
 
-  // Host camera
   useEffect(() => {
-    if (stream?.status !== 'live' || !isHost) return;
-    const zegoStream = ZegoService.getLocalStream();
-    if (zegoStream) {
-      liveStreamRef.current = zegoStream;
-      setLiveStream(zegoStream);
-      if (videoRef.current) {
-        videoRef.current.srcObject = zegoStream;
-        videoRef.current.muted = true;
-        videoRef.current.playsInline = true;
-        videoRef.current.play().catch(() => {});
+    const mediaStream = localBroadcast || liveStream;
+    liveStreamRef.current = mediaStream;
+    setNeedsPlaybackGesture(false);
+    if (!videoElement || !mediaStream || stream?.status !== 'live') return;
+    let attached = true;
+    videoElement.muted = !!localBroadcast;
+    videoElement.srcObject = mediaStream;
+    videoElement.play().catch(async () => {
+      if (!attached) return;
+      videoElement.muted = true;
+      if (!localBroadcast && mediaStream.getVideoTracks().length) {
+        await videoElement.play().catch(() => {});
       }
-    } else {
-      const retryTimer = setInterval(() => {
-        const s = ZegoService.getLocalStream();
-        if (s) {
-          clearInterval(retryTimer);
-          liveStreamRef.current = s;
-          setLiveStream(s);
-          if (videoRef.current) {
-            videoRef.current.srcObject = s;
-            videoRef.current.muted = true;
-            videoRef.current.playsInline = true;
-            videoRef.current.play().catch(() => {});
-          }
-        }
-      }, 500);
-      return () => clearInterval(retryTimer);
-    }
-  }, [stream?.status, isHost]);
+      if (attached) setNeedsPlaybackGesture(true);
+    });
+    return () => {
+      attached = false;
+      videoElement.srcObject = null;
+    };
+  }, [videoElement, localBroadcast, liveStream, stream?.status]);
 
   // Mutations
   const sendMessageMutation = useMutation({
@@ -593,7 +592,7 @@ export default function WatchStream() {
   };
 
   const followMutation = useToggleFollow({ user, creator, isFollowing });
-  const _endStream = useEndStream({ stream, creator, pkBattle, liveStream });
+  const _endStream = useEndStream({ stream, creator, pkBattle, liveStream: localBroadcast || liveStream });
   const endStream = () => _endStream.mutate(null, {
     onSuccess: () => {
       if (liveStreamRef.current && typeof liveStreamRef.current !== 'boolean') {
@@ -777,14 +776,27 @@ export default function WatchStream() {
             callPanelSeat('accept', { seatIndex, targetEmail: next.requester_email, targetName: next.requester_name });
           }}
         />
-      ) : (
-        <video
-          ref={videoRef}
-          autoPlay playsInline
-          className="absolute inset-0 w-full h-full object-cover"
-        />
+      ) : null}
+      <video
+        ref={attachVideoElement}
+        autoPlay playsInline
+        className={isAudioOnly ? 'hidden' : 'absolute inset-0 w-full h-full object-cover'}
+      />
+      {needsPlaybackGesture && (
+        <Button className="absolute left-1/2 top-1/2 z-20 -translate-x-1/2 -translate-y-1/2" onClick={async () => {
+          if (!videoElement) return;
+          videoElement.muted = !!localBroadcast;
+          try {
+            await videoElement.play();
+            setNeedsPlaybackGesture(false);
+          } catch {
+            videoElement.muted = true;
+          }
+        }}>
+          {localBroadcast ? 'Show camera preview' : 'Tap to play with sound'}
+        </Button>
       )}
-      {isAudioOnly && <video ref={videoRef} autoPlay playsInline className="hidden" />}
+      {playbackError && <p role="alert" className="absolute inset-x-4 top-1/2 z-20 text-center text-sm text-white">{playbackError}</p>}
 
       {entranceViewer && (
         <EntranceEffect
@@ -1011,7 +1023,7 @@ export default function WatchStream() {
           }}
           onKickParticipant={(participant, seatIndex) => callPanelSeat('remove_occupant', { seatIndex })}
           selfEmail={user?.email}
-          hostMediaStream={isHost ? ZegoService.localStream : liveStream}
+          hostMediaStream={localBroadcast || liveStream}
           hostCameraOn={isHost ? myGuestCameraOn : true}
           guestMediaStreams={guestRemoteStreams}
           onToggleOwnCamera={toggleMyGuestCamera}
