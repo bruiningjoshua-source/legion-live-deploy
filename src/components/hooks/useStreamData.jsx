@@ -122,7 +122,7 @@ export function useGifts() {
 export function useChatMessages(streamId) {
   return useQuery({
     queryKey: ['chat-messages', streamId],
-    queryFn: () => base44.entities.ChatMessage.filter({ stream_id: streamId }, 'created_date', 100),
+    queryFn: () => ChatService.list(streamId),
     enabled: !!streamId,
     staleTime: Infinity,    // Never stale — realtime subscription handles updates
     refetchInterval: false, // No polling — avoids duplicates with subscription
@@ -246,8 +246,8 @@ export function useEndStream({ stream, creator, pkBattle, liveStream } = {}) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async () => {
-      if (!creator) throw new Error('Unauthorized');
       if (!stream?.id) throw new Error('No active stream');
+      const duration = await StreamService.endStream(stream, creator, pkBattle);
 
       // 1. Stop local media tracks first
       if (liveStream && typeof liveStream !== 'boolean') {
@@ -263,8 +263,7 @@ export function useEndStream({ stream, creator, pkBattle, liveStream } = {}) {
         console.warn('[EndStream] Zego cleanup error:', e); 
       }
 
-      // 3. Persist end-of-stream to database
-      return StreamService.endStream(stream, creator, pkBattle);
+      return duration;
     },
     onSuccess: () => {
       // Remove fullscreen lock
@@ -278,11 +277,6 @@ export function useEndStream({ stream, creator, pkBattle, liveStream } = {}) {
     },
     onError: async (error) => {
       console.error('[EndStream] Failed:', error.message);
-      // Even on error, try to force-clean the database state
-      if (stream?.id && creator?.id) {
-        await base44.entities.Stream.update(stream.id, { status: 'ended', viewer_count: 0 }).catch(() => {});
-        await base44.entities.Creator.update(creator.id, { is_live: false, current_stream_id: null }).catch(() => {});
-      }
       toast.error(error.message || 'Failed to end stream');
     },
   });

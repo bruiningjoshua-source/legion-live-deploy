@@ -12,12 +12,13 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   ShoppingBag, Copy, Check,
   X, Eye,
-  ShoppingCart, MessageCircle
+  ShoppingCart, MessageCircle, Volume2
 } from 'lucide-react';
 import { toast } from 'sonner';
 import ZegoService from '@/components/stream/ZegoService';
 import StreamChat from '@/components/stream/StreamChat';
 import ChatService from '@/components/services/ChatService';
+import useStreamPlayback from '@/components/hooks/useStreamPlayback';
 
 function fmtCount(n) {
   if (!n) return '0';
@@ -30,12 +31,12 @@ export default function WatchMarketplaceLive() {
   const navigate = useNavigate();
   const urlParams = new URLSearchParams(window.location.search);
   const streamId = urlParams.get('id');
-  const videoRef = useRef(null);
-  const liveStreamRef = useRef(null);
+  const [videoElement, setVideoElement] = useState(null);
   const zegoInitRef = useRef(false);
   const chatUnsubRef = useRef(null);
 
   const [liveStream, setLiveStream] = useState(null);
+  const { needsGesture, resume } = useStreamPlayback(videoElement, liveStream);
   const [chatMessages, setChatMessages] = useState([]);
   const [showChat, setShowChat] = useState(true);
   const [showProducts, setShowProducts] = useState(true);
@@ -99,10 +100,12 @@ export default function WatchMarketplaceLive() {
     if (!stream || stream.status !== 'live' || !user || zegoInitRef.current) return;
     zegoInitRef.current = true;
     let mounted = true;
+    let unsubscribe;
+    setLiveStream(null);
 
     const init = async () => {
       try {
-        const viewerId = user.email?.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 32) || `viewer_${Date.now()}`;
+        const viewerId = `viewer_${crypto.randomUUID().replaceAll('-', '')}`;
         // 'mktplace_' prefix ensures complete room separation from Legion Live streams
         const marketplaceRoomId = `mktplace_${streamId}`;
         const res = await base44.functions.invoke('generateZegoToken', {
@@ -116,29 +119,15 @@ export default function WatchMarketplaceLive() {
 
         await ZegoService.initialize(appId, serverUrl);
         if (!mounted) return;
-        await ZegoService.loginRoom(marketplaceRoomId, viewerId, user.full_name || 'Viewer', token);
-        if (!mounted) return;
-
-        ZegoService.onRoomEvent((event) => {
-          if (event.type === 'remoteStreamAdded') {
-            const { remoteStream } = event;
-            if (!mounted) return;
-            liveStreamRef.current = remoteStream;
-            setLiveStream(remoteStream);
-            if (videoRef.current) {
-              videoRef.current.srcObject = remoteStream;
-              videoRef.current.muted = false;
-              videoRef.current.playsInline = true;
-              videoRef.current.play().catch(() => {});
-            }
-          }
-          if (event.type === 'remoteStreamRemoved') {
-            if (videoRef.current) videoRef.current.srcObject = null;
-            setLiveStream(null);
-          }
+        unsubscribe = ZegoService.onRoomEvent((event) => {
+          if (!mounted || event.streamId !== streamId) return;
+          if (event.type === 'remoteStreamAdded') setLiveStream(event.remoteStream);
+          if (event.type === 'remoteStreamRemoved') setLiveStream(null);
         });
-
-        if (mounted) await ZegoService.getRemoteStreams();
+        await ZegoService.loginRoom(marketplaceRoomId, res.data.userId || viewerId, user.full_name || 'Viewer', token);
+        if (!mounted) return;
+        await ZegoService.playRemoteStream(streamId);
+        if (!mounted) return;
         // Track viewer join
         base44.functions.invoke('updateViewerCount', { streamId, action: 'join' }).catch(() => {});
         setViewerCount(v => v + 1);
@@ -150,6 +139,7 @@ export default function WatchMarketplaceLive() {
     init();
     return () => {
       mounted = false;
+      unsubscribe?.();
       zegoInitRef.current = false;
       ZegoService.leave().catch(() => {});
       base44.functions.invoke('updateViewerCount', { streamId, action: 'leave' }).catch(() => {});
@@ -171,8 +161,10 @@ export default function WatchMarketplaceLive() {
     const optimistic = ChatService.createOptimisticMessage({ streamId, user, messageData: text });
     setChatMessages(prev => ChatService.addToBuffer(prev, optimistic));
     try {
-      await ChatService.sendMessage({ streamId, user, messageData: text });
+      const message = await ChatService.sendMessage({ streamId, user, messageData: text });
+      setChatMessages(prev => ChatService.addToBuffer(prev.filter(item => item.id !== optimistic.id), message));
     } catch (e) {
+      setChatMessages(prev => prev.filter(item => item.id !== optimistic.id));
       toast.error(e.message);
     }
   };
@@ -234,7 +226,14 @@ export default function WatchMarketplaceLive() {
       </div>
 
       {/* Video */}
-      <video ref={videoRef} autoPlay playsInline className="absolute inset-0 w-full h-full object-cover" />
+      <video ref={setVideoElement} autoPlay playsInline className="absolute inset-0 w-full h-full object-cover" />
+      {needsGesture && liveStream && (
+        <button type="button" className="absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-lg bg-emerald-400 px-4 py-2 text-sm font-semibold text-black" onClick={async () => {
+          if (!(await resume())) toast.error('Playback could not start. Tap again to retry.');
+        }}>
+          <Volume2 className="size-4" aria-hidden="true" /> Enable sound
+        </button>
+      )}
       {!liveStream && (
         <div className="absolute inset-0 flex items-center justify-center">
           <div className="text-center">

@@ -31,7 +31,7 @@ export default function BigoStreamTopBar({
           {onEndLive ? (
             <button type="button" onClick={onEndLive} disabled={endingLive} aria-haspopup="dialog"
               className="inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-red-400/35 bg-red-500/15 px-2.5 text-xs font-semibold text-red-100 hover:bg-red-500/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-300 disabled:opacity-50">
-              <Square aria-hidden="true" className="size-3 fill-current" /> End Live
+              <Square aria-hidden="true" className="size-3 fill-current" /> End Stream
             </button>
           ) : (
             <button type="button" onClick={onClose} aria-label="Leave stream" title="Leave stream" className={iconButton}><X className="size-5" /></button>

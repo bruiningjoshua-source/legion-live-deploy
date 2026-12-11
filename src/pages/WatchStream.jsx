@@ -3,19 +3,21 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { base44 } from '@/api/base44Client';
 import { supabase } from '@/lib/supabase/supabaseCore';
+import { useAuth } from '@/lib/supabase/SupabaseAuthContext';
 import { useQueryClient, useMutation } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
 import { Button } from "@/components/ui/button";
-import { FlipHorizontal, Gift, Mic, MicOff, Radio, Settings2, Shield, Trophy } from 'lucide-react';
+import { FlipHorizontal, Gift, Mic, MicOff, Radio, Settings2, Shield, Trophy, Volume2 } from 'lucide-react';
 import { AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 import {
-  useCurrentUser, useStream, useCreator, useWallet, useGifts,
+  useStream, useCreator, useWallet, useGifts,
   useChatMessages, useFollowStatus, useCreatorSubscription,
   useStreamPKBattle, useSendGift, useToggleFollow, useEndStream,
 } from '@/components/hooks/useStreamData';
 import ChatService from '@/components/services/ChatService';
+import useStreamPlayback from '@/components/hooks/useStreamPlayback';
 
 import BulletChat from '@/components/stream/BulletChat';
 import GiftPanel from '@/components/gifts/GiftPanel';
@@ -52,7 +54,7 @@ export default function WatchStream() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { minimize } = useMiniPlayer();
-  const { data: user, isPending: userPending } = useCurrentUser();
+  const { user, isLoadingAuth: userPending } = useAuth();
 
   const [showGiftPanel, setShowGiftPanel] = useState(false);
   const [showChat, setShowChat] = useState(true);
@@ -63,7 +65,6 @@ export default function WatchStream() {
   const [recentGifts, setRecentGifts] = useState([]);
   const lotteryGiftCallbackRef = useRef(null);
   const [liveStream, setLiveStream] = useState(null);
-  const [needsPlaybackGesture, setNeedsPlaybackGesture] = useState(false);
   const [playbackError, setPlaybackError] = useState(null);
   const [playbackAttempt, setPlaybackAttempt] = useState(0);
   const viewerCleanupRef = useRef(null);
@@ -196,11 +197,12 @@ export default function WatchStream() {
     creatorSubscription?.admin_activated ||
     (creator?.user_email === user?.email && user?.role === 'admin');
   const localBroadcast = ZegoService.publishStreamId === streamId ? ZegoService.getLocalStream() : null;
-  const cameraMirrored = !!localBroadcast && mirroredStreamId === streamId;
+  const cameraMirrored = mirroredStreamId === streamId;
   const micMuted = !!localBroadcast && mutedMicStreamId === streamId;
-  const isHost = !!(localBroadcast || (user?.email && user.email === creator?.user_email));
   const hostEmail = stream?.creator_email || creator?.user_email;
-  const canEndLive = stream?.status === 'live' && !!user?.email && user.email.toLowerCase() === hostEmail?.toLowerCase();
+  const ownsStream = !!user?.email && user.email.toLowerCase() === hostEmail?.toLowerCase();
+  const isHost = !!localBroadcast || ownsStream;
+  const canEndLive = stream?.status === 'live' && ownsStream;
   const isModerator = !isHost && streamMods.some(m => m.email === user?.email);
   const canModerate = isHost || isModerator;
 
@@ -429,14 +431,14 @@ export default function WatchStream() {
     };
   }, [stream?.id, isHost, user?.email, stream?.status]);
 
-  // Chat seed from initial fetch
-  const chatSeeded = useRef(false);
+  useEffect(() => setChatMessages([]), [streamId]);
+
   useEffect(() => {
-    if (initialMessages?.length && !chatSeeded.current) {
-      setChatMessages(initialMessages);
-      chatSeeded.current = true;
-    }
-  }, [initialMessages]);
+    if (!initialMessages?.length) return;
+    setChatMessages(previous => previous.reduce(
+      (messages, message) => ChatService.addToBuffer(messages, message), initialMessages
+    ));
+  }, [streamId, initialMessages]);
 
   // Realtime chat subscription (single source of truth — no polling)
   useEffect(() => {
@@ -595,27 +597,12 @@ export default function WatchStream() {
     return () => clearInterval(interval);
   }, [isBroadcasting, stream?.status, streamId]);
 
-  useEffect(() => {
-    const mediaStream = localBroadcast || liveStream;
-    liveStreamRef.current = mediaStream;
-    setNeedsPlaybackGesture(false);
-    if (!videoElement || !mediaStream || stream?.status !== 'live') return;
-    let attached = true;
-    videoElement.muted = !!localBroadcast;
-    videoElement.srcObject = mediaStream;
-    videoElement.play().catch(async () => {
-      if (!attached) return;
-      videoElement.muted = true;
-      if (!localBroadcast && mediaStream.getVideoTracks().length) {
-        await videoElement.play().catch(() => {});
-      }
-      if (attached) setNeedsPlaybackGesture(true);
-    });
-    return () => {
-      attached = false;
-      videoElement.srcObject = null;
-    };
-  }, [videoElement, localBroadcast, liveStream, stream?.status]);
+  const mediaStream = stream?.status === 'live' ? localBroadcast || liveStream : null;
+  const { needsGesture: needsPlaybackGesture, resume: resumePlayback } = useStreamPlayback(videoElement, mediaStream, !!localBroadcast);
+  useEffect(() => { liveStreamRef.current = mediaStream; }, [mediaStream]);
+  const enableSound = async () => {
+    if (!(await resumePlayback())) toast.error('Playback could not start. Tap again to retry.');
+  };
 
   // Mutations
   const sendMessageMutation = useMutation({
@@ -625,6 +612,10 @@ export default function WatchStream() {
       setChatMessages(prev => [...prev, msg]);
       return msg.id;
     },
+    onSuccess: (message, _data, optimisticId) => {
+      if (message.stream_id !== streamId) return;
+      setChatMessages(prev => ChatService.addToBuffer(prev.filter(item => item.id !== optimisticId), message));
+    },
     onError: (err, _data, optimisticId) => {
       setChatMessages(prev => prev.filter(message => message.id !== optimisticId));
       toast.error(err.message || 'Unable to send message.');
@@ -632,7 +623,7 @@ export default function WatchStream() {
   });
 
   const chat = (
-    <BulletChat messages={chatMessages} maxMessages={10} isAuthenticated={!!user}
+    <BulletChat messages={chatMessages} maxMessages={10} isAuthenticated={!!user?.email}
       disabled={chatMutedAll && !isHost} recentChatters={ChatService.getRecentChatters(chatMessages.slice(-30))}
       onSendMessage={sendMessageMutation.mutate} />
   );
@@ -648,16 +639,11 @@ export default function WatchStream() {
   };
 
   const followMutation = useToggleFollow({ user, creator, isFollowing });
-  const _endStream = useEndStream({ stream, creator, pkBattle, liveStream: localBroadcast || liveStream });
+  const _endStream = useEndStream({ stream, creator, pkBattle, liveStream: localBroadcast });
   const endStream = () => {
     if (!canEndLive || _endStream.isPending) return;
     _endStream.mutate(null, {
       onSuccess: () => {
-        if (liveStreamRef.current && typeof liveStreamRef.current !== 'boolean') {
-          liveStreamRef.current.getTracks().forEach(t => t.stop());
-          liveStreamRef.current = null;
-        }
-        if (videoRef.current) videoRef.current.srcObject = null;
         navigate(createPageUrl('Profile'));
       }
     });
@@ -796,10 +782,6 @@ export default function WatchStream() {
 
   return (
     <div ref={streamContainerRef} className="fixed inset-0 z-40 overflow-hidden bg-[#0c0b0a]">
-      {/* Audio-only streams show NO video — a decorative host avatar + seat
-          chairs instead, matching Bigo's Audio LIVE layout. The <video>
-          element still mounts (hidden) so ZegoService's audio pipeline has
-          somewhere to attach; only the visual differs. */}
       {isAudioOnly ? (
         <AudioLiveStage
           hostCreator={creator}
@@ -815,24 +797,15 @@ export default function WatchStream() {
           }}
         />
       ) : null}
-      <video
-        ref={attachVideoElement}
-        autoPlay playsInline
-        className={isAudioOnly ? 'hidden' : 'absolute inset-0 size-full object-contain'}
-        style={cameraMirrored ? { transform: 'scaleX(-1)' } : undefined}
-      />
-      {needsPlaybackGesture && (
-        <Button className="absolute left-1/2 top-1/2 z-20 -translate-x-1/2 -translate-y-1/2" onClick={async () => {
-          if (!videoElement) return;
-          videoElement.muted = !!localBroadcast;
-          try {
-            await videoElement.play();
-            setNeedsPlaybackGesture(false);
-          } catch {
-            videoElement.muted = true;
-          }
-        }}>
-          {localBroadcast ? 'Show camera preview' : 'Tap to play with sound'}
+      {isAudioOnly ? <audio ref={attachVideoElement} autoPlay /> : (
+        <video ref={attachVideoElement} autoPlay playsInline
+          className="absolute inset-0 size-full object-contain"
+          style={isHost && cameraMirrored ? { transform: 'scaleX(-1)' } : undefined} />
+      )}
+      {needsPlaybackGesture && mediaStream && (
+        <Button className="absolute left-1/2 top-1/2 z-30 -translate-x-1/2 -translate-y-1/2 gap-2" onClick={enableSound}>
+          {!localBroadcast && <Volume2 className="size-4" aria-hidden="true" />}
+          {localBroadcast ? 'Show camera preview' : 'Enable sound'}
         </Button>
       )}
       {!localBroadcast && !liveStream && (
@@ -905,6 +878,19 @@ export default function WatchStream() {
           </div>
         )}
       >
+        {isHost && !isAudioOnly && (
+          <button type="button" aria-label="Mirror camera preview" title="Mirror camera preview (only you see it)"
+            aria-pressed={cameraMirrored} onClick={() => setMirroredStreamId(cameraMirrored ? null : streamId)}
+            className="grid size-10 place-items-center rounded-lg text-amber-200 hover:bg-white/10 aria-pressed:bg-amber-300/20">
+            <FlipHorizontal className="size-4" aria-hidden="true" />
+          </button>
+        )}
+        {needsPlaybackGesture && mediaStream && !localBroadcast && (
+          <button type="button" onClick={enableSound} aria-label="Unmute live audio" title="Unmute live audio"
+            className="grid size-10 place-items-center rounded-lg text-amber-200 hover:bg-white/10">
+            <Volume2 aria-hidden="true" className="size-4" />
+          </button>
+        )}
         {isHost && <button type="button" onClick={() => setShowHostControls(v => !v)} aria-label="Host controls" title="Host controls" className="grid size-10 place-items-center rounded-lg text-amber-200 hover:bg-white/10"><Settings2 className="size-4" /></button>}
         {isModerator && <button type="button" onClick={() => setShowModerationPanel(true)} aria-label="Moderate stream" title="Moderate stream" className="grid size-10 place-items-center rounded-lg text-amber-200 hover:bg-white/10"><Shield className="size-4" /></button>}
         <button type="button" onClick={() => setShowExpandedLeaderboard(true)} aria-label="Gift leaderboard" title="Gift leaderboard" className="grid size-10 place-items-center rounded-lg text-white/80 hover:bg-white/10"><Trophy className="size-4" /></button>
@@ -1091,13 +1077,6 @@ export default function WatchStream() {
         {toolTarget => <>
           {toolTarget && localBroadcast && stream?.status === 'live' && createPortal(
             <div role="group" aria-label="Camera and microphone" className="grid gap-0.5">
-              {!isAudioOnly && (
-                <StreamToolButton icon={FlipHorizontal} aria-pressed={cameraMirrored}
-                  title="Flip your preview horizontally without changing what viewers see"
-                  onClick={() => setMirroredStreamId(cameraMirrored ? null : streamId)}>
-                  Mirror preview
-                </StreamToolButton>
-              )}
               <StreamToolButton icon={micMuted ? MicOff : Mic} onClick={() => {
                 if (ZegoService.setBroadcastMicMuted(streamId, !micMuted)) {
                   setMutedMicStreamId(micMuted ? null : streamId);

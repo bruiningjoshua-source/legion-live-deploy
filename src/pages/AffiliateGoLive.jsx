@@ -11,6 +11,7 @@ import {
   Radio, 
   ShoppingBag, 
   DollarSign,
+  FlipHorizontal,
   Copy,
   Check,
   Zap,
@@ -22,6 +23,8 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
+import EndStreamDialog from '@/components/stream/EndStreamDialog';
+import ZegoService from '@/components/stream/ZegoService';
 
 export default function AffiliateGoLive() {
   const navigate = useNavigate();
@@ -34,6 +37,8 @@ export default function AffiliateGoLive() {
   const [streamTitle, setStreamTitle] = useState('');
   const [cameraStream, setCameraStream] = useState(null);
   const [isLive, setIsLive] = useState(false);
+  const [cameraMirrored, setCameraMirrored] = useState(true);
+  const [showEndDialog, setShowEndDialog] = useState(false);
   const [activeStream, setActiveStream] = useState(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [showProductOverlay, setShowProductOverlay] = useState(true);
@@ -119,7 +124,6 @@ export default function AffiliateGoLive() {
       });
       const { appId, token, serverUrl } = tokenRes.data || {};
       if (appId && token) {
-        const ZegoService = (await import('@/components/stream/ZegoService')).default;
         await ZegoService.initialize(appId, serverUrl);
         await ZegoService.loginRoom(marketplaceRoomId, userId, user.full_name || 'Host', token);
         await ZegoService.createLocalStream();
@@ -155,6 +159,7 @@ export default function AffiliateGoLive() {
         commission_earned_usd: commissionEarned,
         total_earnings_usd: partnerPayout
       });
+      await ZegoService.leave();
 
       // Update partner earnings
       await base44.entities.AffiliatePartner.update(partner.id, {
@@ -166,7 +171,8 @@ export default function AffiliateGoLive() {
     onSuccess: () => {
       toast.success('Stream ended! Earnings added to your balance.');
       navigate(createPageUrl('AffiliateHub'));
-    }
+    },
+    onError: error => toast.error(error.message || 'Failed to end stream'),
   });
 
   const copyPromoCode = () => {
@@ -210,7 +216,7 @@ export default function AffiliateGoLive() {
   }
 
   return (
-    <div className="fixed inset-0 bg-black">
+    <div className="fixed inset-0 z-[60] bg-black">
       {/* Full screen video */}
       <video
         ref={videoRef}
@@ -218,13 +224,13 @@ export default function AffiliateGoLive() {
         playsInline
         muted
         className="w-full h-full object-cover"
-        style={{ transform: 'scaleX(-1)' }}
+        style={cameraMirrored ? { transform: 'scaleX(-1)' } : undefined}
       />
 
       {/* Overlay UI */}
       <div className="absolute inset-0 pointer-events-none">
         {/* Top Bar - Live indicator & Stats */}
-        <div className="absolute top-0 left-0 right-0 p-4 bg-gradient-to-b from-black/80 to-transparent pointer-events-auto">
+        <div className="absolute top-0 left-0 right-0 p-4 pt-[max(1rem,env(safe-area-inset-top))] bg-gradient-to-b from-black/80 to-transparent pointer-events-auto">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               {isLive && (
@@ -234,7 +240,7 @@ export default function AffiliateGoLive() {
                 </Badge>
               )}
               {isLive && (
-                <div className="flex items-center gap-4 text-white text-sm">
+                <div className="hidden items-center gap-4 text-white text-sm sm:flex">
                   <span className="flex items-center gap-1">
                     <Users className="w-4 h-4" />
                     {liveStats.viewers}
@@ -252,14 +258,18 @@ export default function AffiliateGoLive() {
             </div>
 
             {isLive && (
-              <Button
-                onClick={() => endStreamMutation.mutate()}
-                disabled={endStreamMutation.isPending}
-                className="bg-amber-600 hover:bg-amber-700"
-              >
-                <X className="w-4 h-4 mr-2" />
-                End Stream
-              </Button>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button type="button" variant="ghost" size="icon" aria-label="Mirror camera preview" title="Mirror camera preview (only you see it)"
+                  aria-pressed={cameraMirrored} onClick={() => setCameraMirrored(value => !value)}
+                  className="text-amber-200 hover:bg-white/10 aria-pressed:bg-amber-300/20">
+                  <FlipHorizontal className="size-4" aria-hidden="true" />
+                </Button>
+                <Button onClick={() => setShowEndDialog(true)} disabled={endStreamMutation.isPending}
+                  aria-haspopup="dialog" className="bg-red-600 hover:bg-red-700">
+                  <X className="w-4 h-4 mr-2" aria-hidden="true" />
+                  End Stream
+                </Button>
+              </div>
             )}
           </div>
         </div>
@@ -442,6 +452,8 @@ export default function AffiliateGoLive() {
           </div>
         )}
       </div>
+      <EndStreamDialog isOpen={showEndDialog} isPending={endStreamMutation.isPending}
+        onCancel={() => setShowEndDialog(false)} onConfirm={() => endStreamMutation.mutate()} />
     </div>
   );
 }
