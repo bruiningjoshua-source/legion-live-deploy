@@ -1,12 +1,13 @@
 import { useMiniPlayer, enterPictureInPicture } from '@/components/stream/MiniPlayerContext';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { base44 } from '@/api/base44Client';
 import { supabase } from '@/lib/supabase/supabaseCore';
 import { useQueryClient, useMutation } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
 import { Button } from "@/components/ui/button";
-import { Gift, Radio, Settings2, Shield, Trophy } from 'lucide-react';
+import { FlipHorizontal, Gift, Mic, MicOff, Radio, Settings2, Shield, Trophy } from 'lucide-react';
 import { AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 import {
@@ -43,7 +44,7 @@ import RoomToolsSheet from '@/components/stream/RoomToolsSheet';
 import HostProfileSheet from '@/components/stream/HostProfileSheet';
 import WishlistSheet from '@/components/stream/WishlistSheet';
 import LegionAREngine from '@/components/stream/LegionAREngine';
-import StreamToolsRail from '@/components/stream/StreamToolsRail';
+import StreamToolsRail, { StreamToolButton } from '@/components/stream/StreamToolsRail';
 
 export default function WatchStream() {
   const urlParams = new URLSearchParams(window.location.search);
@@ -113,6 +114,8 @@ export default function WatchStream() {
   const [showWishlist, setShowWishlist] = useState(false);
   const [showMagicPanel, setShowMagicPanel] = useState(false);
   const [magicInitialTab, setMagicInitialTab] = useState('filters');
+  const [mirroredStreamId, setMirroredStreamId] = useState(null);
+  const [mutedMicStreamId, setMutedMicStreamId] = useState(() => ZegoService.localMicMuted ? ZegoService.publishStreamId : null);
 
   const videoRef = useRef(null);
   const [videoElement, setVideoElement] = useState(null);
@@ -193,6 +196,8 @@ export default function WatchStream() {
     creatorSubscription?.admin_activated ||
     (creator?.user_email === user?.email && user?.role === 'admin');
   const localBroadcast = ZegoService.publishStreamId === streamId ? ZegoService.getLocalStream() : null;
+  const cameraMirrored = !!localBroadcast && mirroredStreamId === streamId;
+  const micMuted = !!localBroadcast && mutedMicStreamId === streamId;
   const isHost = !!(localBroadcast || (user?.email && user.email === creator?.user_email));
   const hostEmail = stream?.creator_email || creator?.user_email;
   const canEndLive = stream?.status === 'live' && !!user?.email && user.email.toLowerCase() === hostEmail?.toLowerCase();
@@ -814,6 +819,7 @@ export default function WatchStream() {
         ref={attachVideoElement}
         autoPlay playsInline
         className={isAudioOnly ? 'hidden' : 'absolute inset-0 size-full object-contain'}
+        style={cameraMirrored ? { transform: 'scaleX(-1)' } : undefined}
       />
       {needsPlaybackGesture && (
         <Button className="absolute left-1/2 top-1/2 z-20 -translate-x-1/2 -translate-y-1/2" onClick={async () => {
@@ -1083,10 +1089,31 @@ export default function WatchStream() {
       <StreamToolsRail enabled={isHost}
         className="left-[max(0.5rem,env(safe-area-inset-left))] bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+3.75rem)] top-[calc(max(0.5rem,env(safe-area-inset-top))+8.75rem)] sm:left-[max(1.25rem,env(safe-area-inset-left))]">
         {toolTarget => <>
+          {toolTarget && localBroadcast && stream?.status === 'live' && createPortal(
+            <div role="group" aria-label="Camera and microphone" className="grid gap-0.5">
+              {!isAudioOnly && (
+                <StreamToolButton icon={FlipHorizontal} aria-pressed={cameraMirrored}
+                  title="Flip your preview horizontally without changing what viewers see"
+                  onClick={() => setMirroredStreamId(cameraMirrored ? null : streamId)}>
+                  Mirror preview
+                </StreamToolButton>
+              )}
+              <StreamToolButton icon={micMuted ? MicOff : Mic} onClick={() => {
+                if (ZegoService.setBroadcastMicMuted(streamId, !micMuted)) {
+                  setMutedMicStreamId(micMuted ? null : streamId);
+                } else {
+                  toast.error(micMuted ? 'Could not unmute your microphone.' : 'Could not mute your microphone.');
+                }
+              }}>
+                {micMuted ? 'Unmute mic' : 'Mute mic'}
+              </StreamToolButton>
+            </div>, toolTarget
+          )}
           {isHost && (
             <LegionAREngine
               videoRef={videoRef}
               toolTarget={toolTarget}
+              mirrorPreview={cameraMirrored}
               isLive={stream?.status === 'live'}
               openPanel={showMagicPanel}
               initialTab={magicInitialTab}

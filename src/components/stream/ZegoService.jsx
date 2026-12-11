@@ -18,6 +18,7 @@ class ZegoStreamingService {
     this.userId = null;
     this.localStream = null;
     this.localSource = null;
+    this.localMicMuted = false;
     this.screenStream = null;
     this.remoteStreams = new Map();   // streamID → MediaStream
     this.remoteUserMap = new Map();   // streamID → { userId, userName }
@@ -249,6 +250,7 @@ class ZegoStreamingService {
     this.localStream = await this.engine.createStream(config.source
       ? { custom: { source: config.source, bitrate: cameraConfig.bitrate } }
       : { camera: cameraConfig });
+    this.localMicMuted = false;
     if (!this.localStream.getAudioTracks().some(track => track.readyState === 'live')) {
       throw new Error('No microphone audio was captured. Check your microphone and try again.');
     }
@@ -482,6 +484,18 @@ class ZegoStreamingService {
   async setLocalAudioMuted(muted) { return this.toggleMic(!muted); }
   async setLocalVideoMuted(muted) { return this.toggleCamera(!muted); }
 
+  setBroadcastMicMuted(streamId, muted) {
+    if (!this.engine || !this.localStream || this.publishStreamId !== streamId) return false;
+    try {
+      if (!this.engine.mutePublishStreamAudio(this.localStream, muted)) return false;
+      this.localMicMuted = muted;
+      return true;
+    } catch (error) {
+      console.error('[Zego] Could not update broadcast microphone:', error);
+      return false;
+    }
+  }
+
   async toggleMic(enabled) {
     if (!this.engine) return false;
     try {
@@ -544,6 +558,9 @@ class ZegoStreamingService {
         }
       });
 
+      if (this.localMicMuted && !this.engine.mutePublishStreamAudio(this.localStream, true)) {
+        throw new Error('Could not keep the microphone muted after changing video quality.');
+      }
       if (wasPublishing) {
         await this.engine.startPublishingStream(publishStreamId, this.localStream);
       }
@@ -682,6 +699,7 @@ class ZegoStreamingService {
 
     this.localStream = null;
     this.localSource = null;
+    this.localMicMuted = false;
     this.screenStream = null;
     this.isPublishing = false;
     this.isScreenSharing = false;

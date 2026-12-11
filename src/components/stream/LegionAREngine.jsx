@@ -313,7 +313,7 @@ class Particle {
 }
 
 // ── MAIN ENGINE COMPONENT ─────────────────────────────────────────────────
-export default function LegionAREngine({ videoRef, onProcessedStream, isLive = false, openPanel, onPanelClose, initialTab, toolTarget }) {
+export default function LegionAREngine({ videoRef, onProcessedStream, isLive = false, openPanel, onPanelClose, initialTab, toolTarget, mirrorPreview = false }) {
   const [activeFilter, setActiveFilter] = useState(FILTERS[0]);
   const [activeOverlay, setActiveOverlay] = useState(AR_OVERLAYS[0]);
   const [activeBg, setActiveBg] = useState(BG_EFFECTS[0]);
@@ -614,7 +614,7 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
       {isProcessing && (
         <canvas
           ref={canvasRef}
-          className="absolute inset-0 w-full h-full object-contain"
+          className={`absolute inset-0 w-full h-full object-contain${mirrorPreview ? ' -scale-x-100' : ''}`}
           style={{ zIndex: 2, pointerEvents: 'none' }}
         />
       )}
