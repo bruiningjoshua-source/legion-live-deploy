@@ -405,7 +405,7 @@ export default function LegionMoCap({ videoRef, onProcessedStream, onClose, init
     <div className="absolute inset-0 z-10 pointer-events-none">
       {/* 3D Canvas — hidden in Live2D mode */}
       <canvas ref={canvasRef} width={720} height={1280}
-        className="absolute inset-0 w-full h-full object-cover"
+        className="absolute inset-0 w-full h-full object-contain"
         style={{ pointerEvents: 'none', display: live2dMode ? 'none' : 'block' }} />
 
       {/* Live2D Renderer */}
@@ -484,8 +484,7 @@ export default function LegionMoCap({ videoRef, onProcessedStream, onClose, init
         {showPanel && !loading && (
           <motion.div
             initial={{ opacity:0, x: 20 }} animate={{ opacity:1, x: 0 }} exit={{ opacity:0, x: 20 }}
-            className="absolute top-4 right-16 w-64 bg-black/90 backdrop-blur-xl border border-white/10 rounded-2xl overflow-hidden pointer-events-auto"
-            style={{ maxHeight: 'calc(100vh - 120px)', overflowY: 'auto' }}>
+            className="absolute bottom-4 right-16 top-4 w-[min(16rem,calc(100%-5rem))] overflow-y-auto rounded-2xl border border-white/10 bg-black/90 backdrop-blur-xl pointer-events-auto">
 
             {/* Tab bar */}
             <div className="flex border-b border-white/8">

@@ -4,7 +4,7 @@ import { base44 } from '@/api/base44Client';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
-import { Radio, FlipHorizontal, Gift, ArrowRight, X } from 'lucide-react';
+import { Radio, FlipHorizontal, Gift, ArrowRight, X, Camera, Mic } from 'lucide-react';
 import LegionAREngine from '@/components/stream/LegionAREngine';
 import CustomStreamBackground from '@/components/stream/CustomStreamBackground';
 import Soundboard from '@/components/stream/Soundboard';
@@ -54,6 +54,7 @@ export default function GoLive() {
   const [cameraStream, setCameraStream] = useState(null);
   const [hasPermissions, setHasPermissions] = useState(false);
   const [permissionDenied, setPermissionDenied] = useState(false);
+  const [requestingMedia, setRequestingMedia] = useState(false);
   const [showBeauty, setShowBeauty] = useState(false);
   const [showSoundboard, setShowSoundboard] = useState(false);
   const [mocapMode, setMocapMode] = useState(false);
@@ -145,6 +146,7 @@ export default function GoLive() {
   // temporal-dead-zone crash — it depends on goLiveMutation.data.
 
   const requestCamera = async () => {
+    setRequestingMedia(true);
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         toast.error('Open Legion Live over HTTPS in your browser to use the camera and microphone.');
@@ -165,6 +167,8 @@ export default function GoLive() {
       if (!isDenied) {
         toast.error('Camera not available. Check if another app is using it.');
       }
+    } finally {
+      setRequestingMedia(false);
     }
   };
 
@@ -173,6 +177,31 @@ export default function GoLive() {
     setCameraStream(null);
     setHasPermissions(false);
     navigate(createPageUrl('Home'));
+  };
+
+  const flipCamera = async () => {
+    if (!cameraStream || requestingMedia) return;
+    const currentFacing = cameraStream.getVideoTracks()[0]?.getSettings().facingMode || 'user';
+    const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    setRequestingMedia(true);
+    cameraStream.getTracks().forEach(track => track.stop());
+    try {
+      const nextFacing = currentFacing === 'environment' ? 'user' : 'environment';
+      const nextStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { exact: nextFacing } }, audio });
+      setCameraStream(nextStream);
+    } catch {
+      try {
+        const restoredStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: currentFacing }, audio });
+        setCameraStream(restoredStream);
+        toast.info('No other camera is available.');
+      } catch {
+        setCameraStream(null);
+        setHasPermissions(false);
+        toast.error('Camera preview stopped. Re-enable your camera and microphone to continue.');
+      }
+    } finally {
+      setRequestingMedia(false);
+    }
   };
 
   const goLiveMutation = useMutation({
@@ -328,252 +357,246 @@ export default function GoLive() {
   // ── Camera preview UI ──
   if (hasPermissions) {
     return (
-      <div className="fixed inset-0 z-50 bg-black">
+      <main className="fixed inset-0 z-50 overflow-y-auto bg-[#121110] text-white">
         {/* Debug overlay — toggle via console: window.__legionDebug() */}
         <DebugOverlay />
-        {/* Full screen camera, game, or audio preview */}
-        {streamType === 'game_live' ? (
-          <div className="absolute inset-0 bg-[#0d1117]">
-            <GameLivePreview
-              selectedGame={selectedGame}
-              deviceMode={gameDeviceMode}
-              onSelectGame={() => setShowGameSelect(true)}
-            />
-          </div>
-        ) : streamType === 'audio_live' ? (
-          <>
-            {/* Audio mode has no camera feed to preview — show the same host
-                avatar + seat visual the viewer will see. The mic still needs a
-                live capture, so a hidden video element keeps that pipeline. */}
-            <AudioLiveStage
-              hostCreator={{ display_name: user?.full_name, avatar_url: user?.avatar_url }}
-              isHost={true}
-              seatParticipants={[]}
-              seatCount={8}
-            />
-            <video ref={videoRef} autoPlay playsInline muted className="hidden" />
-          </>
-        ) : (
-          <video
-            ref={videoRef}
-            autoPlay playsInline muted
-            className="absolute inset-0 w-full h-full object-cover"
-            style={{ transform: 'scaleX(-1)' }}
-          />
-        )}
-
-        {/* Top gradient */}
-        <div className="absolute top-0 left-0 right-0 h-32 bg-gradient-to-b from-black/70 to-transparent z-10" />
-
-        {/* Bottom gradient */}
-        <div className="absolute bottom-0 left-0 right-0 h-56 bg-gradient-to-t from-black/80 via-black/30 to-transparent z-10" />
-
-        {/* TOP BAR — BIGO-style pre-stream header */}
-        <div className="absolute top-0 left-0 right-0 z-20"
-          style={{ paddingTop: 'max(12px, env(safe-area-inset-top))' }}>
-
-          {/* Close + Flip row */}
-          <div className="flex items-center justify-end px-4 mb-2">
-            {streamType !== 'game_live' && streamType !== 'audio_live' && (
-              <button disabled={goLiveMutation.isPending} onClick={() => {
-                if (cameraStream) {
-                  const tracks = cameraStream.getVideoTracks();
-                  const current = tracks[0]?.getSettings()?.facingMode;
-                  cameraStream.getTracks().forEach(t => t.stop());
-                  navigator.mediaDevices.getUserMedia({
-                    video: { facingMode: current === 'environment' ? 'user' : 'environment' },
-                    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-                  }).then(s => setCameraStream(s)).catch(() => {});
-                }
-              }}
-                className="w-9 h-9 rounded-full bg-black/40 backdrop-blur border border-white/10 flex items-center justify-center mr-2">
-                <FlipHorizontal className="w-4 h-4 text-white" />
-              </button>
-            )}
-            <button onClick={handleClose} disabled={goLiveMutation.isPending}
-              className="w-9 h-9 rounded-full bg-black/40 backdrop-blur border border-white/10 flex items-center justify-center">
-              <X className="w-4 h-4 text-white" />
+        <div className="mx-auto flex min-h-full max-w-[1440px] flex-col gap-4 px-3 sm:px-6"
+          style={{ paddingTop: 'max(16px, env(safe-area-inset-top))', paddingBottom: 'max(16px, env(safe-area-inset-bottom))' }}>
+          <header className="flex items-center justify-between gap-3 border-b border-white/10 pb-4">
+            <div>
+              <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.24em] text-amber-300">Legion Live / Studio</p>
+              <h1 className="mt-1 text-2xl font-semibold tracking-tight">Set up your stream</h1>
+            </div>
+            <button type="button" onClick={handleClose} disabled={goLiveMutation.isPending || requestingMedia} aria-label="Close stream setup"
+              className="grid size-11 shrink-0 place-items-center rounded-xl border border-white/15 text-white/80 hover:bg-white/10 disabled:opacity-40">
+              <X className="size-5" />
             </button>
-          </div>
+          </header>
 
-          {/* Profile card + title */}
-          <div className="mx-4 bg-black/60 backdrop-blur-xl rounded-2xl border border-white/10 p-3">
-            <div className="flex items-center gap-3 mb-2">
-              <div className="w-12 h-12 rounded-full bg-gradient-to-br from-purple-400 to-pink-500 p-0.5 shrink-0">
-                <div className="w-full h-full rounded-full bg-gray-800 flex items-center justify-center overflow-hidden">
-                  {creator?.avatar_url ? (
-                    <img src={creator.avatar_url} alt="" className="w-full h-full object-cover" />
-                  ) : (
-                    <span className="text-lg">👤</span>
-                  )}
+          <div className="grid flex-1 content-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+            <section aria-label="Stream preview" className="relative isolate min-h-[min(420px,65dvh)] overflow-hidden rounded-2xl border border-white/10 bg-[#080808] lg:min-h-[min(640px,74dvh)]">
+              {streamType === 'game_live' ? (
+                <div className="absolute inset-0 flex bg-[#171614]">
+                  <GameLivePreview
+                    selectedGame={selectedGame}
+                    deviceMode={gameDeviceMode}
+                    onSelectGame={() => setShowGameSelect(true)}
+                  />
                 </div>
+              ) : streamType === 'audio_live' ? (
+                <>
+                  {/* Audio mode has no camera feed to preview — show the same host
+                      avatar + seat visual the viewer will see. The mic still needs a
+                      live capture, so a hidden video element keeps that pipeline. */}
+                  <AudioLiveStage
+                    hostCreator={{ display_name: user?.full_name, avatar_url: user?.avatar_url }}
+                    isHost={true}
+                    seatParticipants={[]}
+                    seatCount={8}
+                  />
+                  <video ref={videoRef} autoPlay playsInline muted className="hidden" />
+                </>
+              ) : (
+                <video
+                  ref={videoRef}
+                  autoPlay playsInline muted
+                  className="absolute inset-0 size-full object-contain"
+                  style={{ transform: 'scaleX(-1)' }}
+                />
+              )}
+
+              <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex items-start justify-between gap-2">
+                <span className="inline-flex min-h-8 items-center gap-2 rounded-lg border border-white/15 bg-black/80 px-2.5 font-mono text-[10px] uppercase tracking-widest text-white">
+                  <span className="size-1.5 rounded-full bg-amber-300" /> Private preview
+                </span>
+                {streamType !== 'game_live' && streamType !== 'audio_live' && !mocapMode && (
+                  <button type="button" aria-label="Flip camera" title="Flip camera"
+                    disabled={goLiveMutation.isPending || requestingMedia} onClick={flipCamera}
+                    className="pointer-events-auto grid size-11 place-items-center rounded-xl border border-white/15 bg-black/80 hover:bg-[#292723] disabled:opacity-40">
+                    <FlipHorizontal className="w-4 h-4 text-white" />
+                  </button>
+                )}
               </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-white font-bold text-sm truncate">{creator?.display_name || user?.full_name || 'Creator'}</p>
-                {streamType === 'game_live' && selectedGame ? (
-                  <button
-                    onClick={() => setShowGameSelect(true)}
-                    className="flex items-center gap-1 mt-0.5"
-                  >
-                    <span className="text-xs">{selectedGame.icon || '🎮'}</span>
-                    <span className="text-amber-300 text-xs font-medium truncate">{selectedGame.title}</span>
-                    <span className="text-white/30 text-xs">›</span>
-                  </button>
-                ) : streamType === 'game_live' ? (
-                  <button
-                    onClick={() => setShowGameSelect(true)}
-                    className="text-amber-300 text-xs font-medium mt-0.5"
-                  >
-                    🎮 Select a game ›
-                  </button>
+
+              {streamType !== 'game_live' && (
+                <p className="pointer-events-none absolute bottom-3 left-3 z-10 inline-flex items-center gap-2 rounded-lg bg-black/80 px-2.5 py-1.5 text-xs text-white/80">
+                  {streamType === 'audio_live' ? <Mic className="size-3.5" /> : <Camera className="size-3.5" />}
+                  {streamType === 'audio_live' ? 'Audio preview' : mocapMode ? 'Avatar preview' : 'Mirrored camera'} · Local playback muted
+                </p>
+              )}
+              {streamType !== 'game_live' && streamType !== 'audio_live' && (
+                <>
+                  <LegionAREngine
+                    videoRef={videoRef}
+                    inPreview
+                    isLive={!!goLiveMutation.data}
+                    openPanel={activeTool === 'magic'}
+                    onPanelClose={() => setActiveTool(null)}
+                    onProcessedStream={(stream) => {
+                      const track = stream?.getVideoTracks()[0];
+                      if (track && typeof ZegoService.replaceTrack === 'function') {
+                        ZegoService.replaceTrack(track).catch(err => console.warn('[LegionAR] replaceTrack:', err.message));
+                      }
+                    }}
+                  />
+                  {mocapMode && (
+                    <LegionMoCap
+                      videoRef={videoRef}
+                      onProcessedStream={(stream) => {
+                        if (!stream) return;
+                        if (cameraStream) startMicLipSync(cameraStream);
+                        const track = stream.getVideoTracks()[0];
+                        if (track && typeof ZegoService.replaceTrack === 'function') {
+                          ZegoService.replaceTrack(track).catch(console.warn);
+                        }
+                      }}
+                      onClose={() => { setMocapMode(false); stopMicLipSync(); }}
+                    />
+                  )}
+                </>
+              )}
+            </section>
+
+            <section aria-label="Broadcast settings" className="self-start space-y-4 rounded-2xl border border-white/10 bg-[#1b1917] p-4">
+              <div>
+                <h2 className="text-base font-semibold">Broadcast settings</h2>
+                <p className="mt-0.5 truncate text-xs text-white/60">Hosting as {creator?.display_name || user?.full_name || 'Creator'}</p>
+              </div>
+              <GoLiveStreamModeSelector
+                streamType={streamType}
+                disabled={goLiveMutation.isPending || requestingMedia}
+                onStreamTypeChange={(type) => {
+                  setStreamType(type);
+                  if (type !== streamType) {
+                    setActiveTool(null);
+                    setShowBeauty(false);
+                    setBackdropMode(false);
+                    setMocapMode(false);
+                    stopMicLipSync();
+                  }
+                  if (type === 'game_live' && !selectedGame) setShowGameSelect(true);
+                }}
+              />
+              <label className="block text-xs font-medium text-white/80">
+                Stream title
+                <input type="text" value={title} onChange={e => setTitle(e.target.value)} maxLength={100}
+                  disabled={goLiveMutation.isPending} placeholder="Give your stream a title"
+                  className="mt-1.5 block w-full rounded-lg border border-white/15 bg-black/20 px-3 py-2.5 text-base text-white placeholder:text-white/40 focus:border-amber-300 focus:outline-none" />
+              </label>
+
+              {/* Category chips — hidden in game mode */}
+              {streamType !== 'game_live' && (
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Stream category">
+                  {[
+                    { value: 'talk_show', label: 'Chat' },
+                    { value: 'other', label: 'Dating' },
+                    { value: 'gaming', label: 'Games' },
+                    { value: 'education', label: 'Interests' },
+                    { value: 'music', label: 'Emotional' },
+                  ].map(cat => (
+                    <button
+                      key={cat.value}
+                      type="button"
+                      aria-pressed={category === cat.value}
+                      disabled={goLiveMutation.isPending}
+                      onClick={() => setCategory(cat.value)}
+                      className={`min-h-9 shrink-0 px-3 rounded-full text-xs font-semibold border transition-colors ${
+                        category === cat.value
+                          ? 'bg-amber-300 text-[#17120a] border-amber-300'
+                          : 'bg-black/20 text-white/75 border-white/15 hover:bg-white/10'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="border-t border-white/10 pt-3">
+                <h3 className="mb-2 text-xs font-semibold text-white/80">Studio tools</h3>
+                {streamType === 'game_live' ? (
+                  <GameLiveToolbar onSelectGame={() => setShowGameSelect(true)} />
                 ) : (
-                  <input
-                    type="text"
-                    value={title}
-                    onChange={e => setTitle(e.target.value)}
-                    placeholder="📢 Add stream title..."
-                    maxLength={100}
-                    className="w-full bg-transparent text-white/50 text-xs placeholder-white/30 focus:outline-none mt-0.5"
+                  <GoLiveToolbar
+                    activeTool={activeTool}
+                    audioOnly={streamType === 'audio_live'}
+                    disabled={goLiveMutation.isPending}
+                    onToolSelect={(tool) => {
+                      if (tool === 'spin')      { setShowSpinWheel(true); return; }
+                      if (tool === 'lottery')   { setShowLottery(true); return; }
+                      if (tool === 'challenge') { setShowChallenge(true); return; }
+                      if (tool === 'goal')      { setShowGoalBar(true); return; }
+                      if (tool === 'obs') {
+                        setShowOBS(true);
+                        return;
+                      }
+                      if (tool === 'vtuber') {
+                        setMocapMode(v => !v);
+                        setActiveTool(null);
+                        return;
+                      }
+                      if (tool === 'backdrop') {
+                        setBackdropMode(v => !v);
+                        setActiveTool(null);
+                        return;
+                      }
+                      setActiveTool(tool);
+                      if (tool === 'beauty') setShowBeauty(true);
+                      else setShowBeauty(false);
+                    }}
                   />
                 )}
               </div>
-            </div>
 
-            {/* Category chips — hidden in game mode */}
-            {streamType !== 'game_live' && (
-              <div className="flex gap-1.5 overflow-x-auto scrollbar-hide">
-                {[
-                  { value: 'talk_show', label: '💬 Chat' },
-                  { value: 'other', label: '💕 Dating' },
-                  { value: 'gaming', label: '🎮 Games' },
-                  { value: 'education', label: '⭐ Interests' },
-                  { value: 'music', label: '💜 Emotional' },
-                ].map(cat => (
-                  <button
-                    key={cat.value}
-                    onClick={() => setCategory(cat.value)}
-                    className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all ${
-                      category === cat.value
-                        ? 'bg-white text-black border-white'
-                        : 'bg-black/30 text-white/50 border-white/15'
-                    }`}
-                  >
-                    {cat.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* BOTTOM SECTION — BIGO-style layout */}
-        <div className="absolute bottom-0 left-0 right-0 z-20"
-          style={{ paddingBottom: 'max(8px, env(safe-area-inset-bottom))' }}>
-
-          {/* Monetization warning */}
-          {!canMonetize && (
-            <div className="px-4 mb-2">
-              <button onClick={() => navigate(createPageUrl('CreatorMonetization'))}
-                className="w-full flex items-center gap-2 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2">
-                <Gift className="w-4 h-4 text-amber-400 shrink-0" />
-                <span className="text-amber-200 text-xs flex-1 text-left">Enable monetization to earn from gifts</span>
-                <ArrowRight className="w-3 h-3 text-amber-400 shrink-0" />
-              </button>
-            </div>
-          )}
-
-          {/* Tool icons row */}
-          <div className="mb-3">
-            {streamType === 'game_live' ? (
-              <GameLiveToolbar onSelectGame={() => setShowGameSelect(true)} />
-            ) : (
-              <GoLiveToolbar
-                activeTool={activeTool}
-                onToolSelect={(tool) => {
-                  if (tool === 'spin')      { setShowSpinWheel(true); return; }
-                  if (tool === 'lottery')   { setShowLottery(true); return; }
-                  if (tool === 'challenge') { setShowChallenge(true); return; }
-                  if (tool === 'goal')      { setShowGoalBar(true); return; }
-                  if (tool === 'obs') {
-                    setShowOBS(true);
-                    return;
-                  }
-                  if (tool === 'vtuber') {
-                    setMocapMode(v => !v);
-                    setActiveTool(null);
-                    return;
-                  }
-                  if (tool === 'backdrop') {
-                    setBackdropMode(v => !v);
-                    setActiveTool(null);
-                    return;
-                  }
-                  setActiveTool(tool);
-                  if (tool === 'beauty') setShowBeauty(true);
-                  else setShowBeauty(false);
-                }}
-              />
-            )}
-          </div>
-
-          {/* GO LIVE button */}
-          <div className="px-4 mb-2">
-            <button
-              onClick={() => goLiveMutation.mutate()}
-              disabled={!isFormValid || goLiveMutation.isPending}
-              className={`w-full py-3.5 rounded-full text-white font-bold text-base tracking-wide disabled:opacity-30 disabled:shadow-none transition-all active:scale-[0.98] ${
-                streamType === 'game_live'
-                  ? 'bg-gradient-to-r from-cyan-400 to-cyan-500 shadow-[0_0_30px_rgba(6,182,212,0.3)]'
-                  : 'bg-gradient-to-r from-red-500 to-red-600 shadow-[0_0_30px_rgba(239,68,68,0.3)]'
-              }`}
-            >
-              {goLiveMutation.isPending ? (
-                <span className="flex items-center justify-center gap-2">
-                  <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                  Starting...
-                </span>
-              ) : streamType === 'game_live' ? (
-                'OK'
-              ) : (
-                'Go LIVE'
+              {/* Device mode toggle for Game LIVE */}
+              {streamType === 'game_live' && (
+                <div className="flex justify-center">
+                  <div className="flex bg-white/[0.06] rounded-full p-0.5 border border-white/[0.08]">
+                    <button
+                      onClick={() => setGameDeviceMode('mobile')}
+                      aria-pressed={gameDeviceMode === 'mobile'}
+                      className={`flex items-center gap-1 px-4 py-1.5 rounded-full text-[11px] font-semibold transition-all ${
+                        gameDeviceMode === 'mobile' ? 'bg-white text-black' : 'text-white/40'
+                      }`}
+                    >
+                      Mobile
+                    </button>
+                    <button
+                      onClick={() => setGameDeviceMode('pc')}
+                      aria-pressed={gameDeviceMode === 'pc'}
+                      className={`flex items-center gap-1 px-4 py-1.5 rounded-full text-[11px] font-semibold transition-all ${
+                        gameDeviceMode === 'pc' ? 'bg-white text-black' : 'text-white/40'
+                      }`}
+                    >
+                      Desktop
+                    </button>
+                  </div>
+                </div>
               )}
-            </button>
-          </div>
 
-          {/* Device mode toggle for Game LIVE */}
-          {streamType === 'game_live' && (
-            <div className="flex justify-center mb-2">
-              <div className="flex bg-white/[0.06] rounded-full p-0.5 border border-white/[0.08]">
-                <button
-                  onClick={() => setGameDeviceMode('mobile')}
-                  className={`flex items-center gap-1 px-4 py-1.5 rounded-full text-[11px] font-semibold transition-all ${
-                    gameDeviceMode === 'mobile' ? 'bg-white text-black' : 'text-white/40'
-                  }`}
-                >
-                  📱
+              <div className="space-y-2 border-t border-white/10 pt-3">
+                {!isFormValid && (
+                  <p id="broadcast-requirements" className="text-xs text-white/65">
+                    {streamType === 'game_live' ? 'Select a game or add a title to continue.' : 'Add a title and choose a category to go live.'}
+                  </p>
+                )}
+                <button type="button" onClick={() => goLiveMutation.mutate()}
+                  disabled={!isFormValid || goLiveMutation.isPending || requestingMedia}
+                  aria-describedby={!isFormValid ? 'broadcast-requirements' : undefined}
+                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-amber-300 px-4 font-semibold text-[#17120a] transition-colors hover:bg-amber-200 disabled:cursor-not-allowed disabled:opacity-45">
+                  <Radio className={`size-4 ${goLiveMutation.isPending ? 'motion-safe:animate-pulse' : ''}`} />
+                  {goLiveMutation.isPending ? 'Starting broadcast…' : 'Go live'}
                 </button>
-                <button
-                  onClick={() => setGameDeviceMode('pc')}
-                  className={`flex items-center gap-1 px-4 py-1.5 rounded-full text-[11px] font-semibold transition-all ${
-                    gameDeviceMode === 'pc' ? 'bg-white text-black' : 'text-white/40'
-                  }`}
-                >
-                  🖥️
-                </button>
+                {!canMonetize && (
+                  <button type="button" onClick={() => navigate(createPageUrl('CreatorMonetization'))}
+                    className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-amber-200/85 hover:bg-white/5">
+                    <Gift className="size-4 shrink-0" />
+                    <span className="flex-1">Set up monetization to receive gifts</span>
+                    <ArrowRight className="size-3.5 shrink-0" />
+                  </button>
+                )}
               </div>
-            </div>
-          )}
-
-          {/* Stream mode selector at bottom */}
-          <GoLiveStreamModeSelector
-            streamType={streamType}
-            onStreamTypeChange={(type) => {
-              setStreamType(type);
-              if (type === 'game_live' && !selectedGame) {
-                setShowGameSelect(true);
-              }
-            }}
-          />
+            </section>
+          </div>
         </div>
 
         {/* ── Gamification overlays ── */}
@@ -647,22 +670,6 @@ export default function GoLive() {
           )}
         </AnimatePresence>
 
-        <LegionAREngine
-          videoRef={videoRef}
-          isLive={!!goLiveMutation.data}
-          openPanel={activeTool === 'magic'}
-          onPanelClose={() => setActiveTool(null)}
-          onProcessedStream={(stream) => {
-            if (!stream) return;
-            const track = stream.getVideoTracks()[0];
-            if (track && typeof ZegoService.replaceTrack === "function") {
-              ZegoService.replaceTrack(track).catch(err =>
-                console.warn('[LegionAR] replaceTrack:', err.message)
-              );
-            }
-          }}
-        />
-
         <AnimatePresence>
           {showOBS && (
             <OBSSetupPanel
@@ -690,75 +697,35 @@ export default function GoLive() {
             />
           )}
         </AnimatePresence>
-
-        {mocapMode && (
-          <LegionMoCap
-            videoRef={videoRef}
-            onProcessedStream={(stream) => {
-              if (!stream) return;
-              // Start mic lip-sync from camera stream audio
-              if (cameraStream) startMicLipSync(cameraStream);
-              const track = stream.getVideoTracks()[0];
-              if (track && typeof ZegoService.replaceTrack === "function") {
-                ZegoService.replaceTrack(track).catch(console.warn);
-              }
-            }}
-            onClose={() => { setMocapMode(false); stopMicLipSync(); }}
-          />
-        )}
-      </div>
+      </main>
     );
   }
 
   // ── Pre-permission state ──
   return (
-    <div className="min-h-screen bg-[#050508] flex items-center justify-center relative px-6">
-      <button onClick={() => navigate(createPageUrl('Home'))}
-        className="absolute top-4 left-4 z-10 w-10 h-10 bg-white/8 rounded-full flex items-center justify-center text-white"
-        style={{ marginTop: 'env(safe-area-inset-top)' }}>
-        <X className="w-5 h-5" />
-      </button>
-
-      <div className="text-center max-w-xs w-full">
-        <div className="w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-6"
-          style={{ background: permissionDenied ? 'rgba(239,68,68,0.15)' : 'rgba(245,166,35,0.12)', boxShadow: `0 0 40px ${permissionDenied ? 'rgba(239,68,68,0.2)' : 'rgba(245,166,35,0.15)'}` }}>
-          <Radio className="w-9 h-9" style={{ color: permissionDenied ? '#f87171' : '#f5a623' }} />
-        </div>
-
-        {permissionDenied ? (
-          <>
-            <h1 className="text-xl font-bold text-white mb-2">Camera Access Blocked</h1>
-            <p className="text-white/45 text-sm mb-6 leading-relaxed">
-              Your browser has blocked camera and microphone access. To go live you need to allow it manually.
-            </p>
-            <div className="ll-card p-4 rounded-2xl text-left mb-6 space-y-2">
-              <p className="text-white/60 text-xs font-semibold uppercase tracking-wider mb-3">How to fix on Chrome Android:</p>
-              {['Tap the 🔒 lock icon in the address bar', 'Tap "Permissions"', 'Set Camera and Microphone to "Allow"', 'Reload the page and try again'].map((step, i) => (
-                <div key={i} className="flex items-start gap-2.5">
-                  <span className="w-5 h-5 rounded-full flex items-center justify-center shrink-0 text-[10px] font-bold mt-0.5"
-                    style={{ background: 'rgba(245,166,35,0.2)', color: '#f5a623' }}>{i + 1}</span>
-                  <p className="text-white/55 text-xs leading-relaxed">{step}</p>
-                </div>
-              ))}
-            </div>
-            <button onClick={() => window.location.reload()}
-              className="w-full py-3 rounded-2xl font-bold text-sm"
-              style={{ background: 'rgba(245,166,35,0.15)', border: '1px solid rgba(245,166,35,0.3)', color: '#f5a623' }}>
-              Reload & Try Again
+    <main className="fixed inset-0 z-50 grid overflow-y-auto bg-[#121110] px-4 text-white">
+      <div className="m-auto w-full max-w-lg py-6">
+        <section className="rounded-2xl border border-white/10 bg-[#1b1917] p-5 sm:p-7">
+          <header className="mb-5 flex items-center justify-between gap-4 border-b border-white/10 pb-3">
+            <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.24em] text-amber-300">Legion Live / Studio</p>
+            <button type="button" onClick={handleClose} aria-label="Close stream setup" disabled={requestingMedia}
+              className="grid size-11 place-items-center rounded-xl border border-white/15 text-white/80 hover:bg-white/10 disabled:opacity-40">
+              <X className="size-5" />
             </button>
-          </>
-        ) : (
-          <>
-            <h1 className="text-2xl font-bold text-white mb-2">Go Live</h1>
-            <p className="text-white/45 text-sm mb-8">Camera & microphone access is needed to start broadcasting.</p>
-            <button onClick={requestCamera}
-              className="w-full py-3.5 rounded-2xl font-bold text-sm"
-              style={{ background: 'linear-gradient(135deg, #f5a623, #d97706)', color: '#0a0800', boxShadow: '0 4px 20px rgba(245,166,35,0.3)' }}>
-              Enable Camera & Mic
-            </button>
-          </>
-        )}
+          </header>
+          <Radio className="mb-3 size-6 text-amber-300" />
+          <h1 className="text-2xl font-semibold tracking-tight">{permissionDenied ? 'Camera and microphone access blocked' : 'Open your private preview'}</h1>
+          <p className="mb-5 mt-2 text-sm leading-relaxed text-white/70" role={permissionDenied ? 'alert' : undefined}>
+            {permissionDenied
+              ? 'Allow camera and microphone access in your browser’s site settings, then try again. If you’re in an embedded preview, open it in a separate browser tab.'
+              : 'Enable your camera and microphone to check your setup. Nothing is broadcast until you select Go live.'}
+          </p>
+          <button type="button" onClick={requestCamera} disabled={requestingMedia}
+            className="min-h-11 w-full rounded-xl bg-amber-300 px-4 text-sm font-semibold text-[#17120a] hover:bg-amber-200 disabled:opacity-50">
+            {requestingMedia ? 'Waiting for browser permission…' : permissionDenied ? 'Try again' : 'Enable camera and microphone'}
+          </button>
+        </section>
       </div>
-    </div>
+    </main>
   );
 }

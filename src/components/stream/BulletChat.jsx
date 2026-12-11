@@ -99,6 +99,7 @@ export default function BulletChat({
   disabled = false,
   isHost = false,
   recentChatters = [],
+  maxMessages = 20,
   className = ''
 }) {
   const [inputValue, setInputValue] = useState('');
@@ -108,15 +109,12 @@ export default function BulletChat({
   const scrollRef = useRef(null);
   const inputRef = useRef(null);
 
-  const displayMessages = messages.slice(-20);
+  const displayMessages = messages.slice(-maxMessages);
 
   useEffect(() => {
-    if (scrollRef.current) {
-      requestAnimationFrame(() => {
-        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-      });
-    }
-  }, [messages.length]);
+    const scroller = scrollRef.current;
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+  }, [messages]);
 
   const handleInputChange = (e) => {
     const value = e.target.value;
@@ -139,7 +137,7 @@ export default function BulletChat({
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!inputValue.trim() || disabled) return;
+    if (!inputValue.trim() || disabled || !isAuthenticated || !onSendMessage) return;
 
     const mentions = (inputValue.match(/@(\w+)/g) || []).map(m => m.slice(1));
     onSendMessage({
@@ -164,10 +162,9 @@ export default function BulletChat({
         {/* Bullet messages */}
         <div
           ref={scrollRef}
-          className="flex flex-col overflow-hidden mb-2 pointer-events-auto scrollbar-hide"
-          style={{ maxHeight: '45vh' }}
+          className="flex max-h-[min(25dvh,220px)] flex-col overflow-y-auto overscroll-contain mb-2 pointer-events-auto scrollbar-hide"
         >
-          <div className="mt-auto">
+          <div className="mt-auto shrink-0">
             <AnimatePresence mode="popLayout">
               {displayMessages.map((msg) => (
                 <BulletMessage key={msg.id} message={msg} />
@@ -227,18 +224,21 @@ export default function BulletChat({
             } ${isFocused ? 'bg-black/50 border border-white/15' : 'bg-black/30 border border-white/[0.06]'}`}>
               <Input
                 ref={inputRef}
+                aria-label="Chat message"
+                maxLength={500}
                 value={inputValue}
                 onChange={handleInputChange}
                 onFocus={() => setIsFocused(true)}
                 onBlur={() => setIsFocused(false)}
-                placeholder={isAuthenticated ? "Say something..." : "Sign in to chat"}
-                disabled={disabled || !isAuthenticated}
-                className="flex-1 bg-transparent border-0 text-white placeholder:text-white/25 h-7 text-xs focus-visible:ring-0 focus-visible:ring-offset-0 p-0"
+                placeholder={!isAuthenticated ? 'Sign in to chat' : disabled ? 'Chat is paused' : 'Say something…'}
+                disabled={disabled || !isAuthenticated || !onSendMessage}
+                className="min-w-0 flex-1 bg-transparent border-0 text-white placeholder:text-white/65 h-9 text-base focus-visible:ring-0 focus-visible:ring-offset-0 p-0"
               />
               <motion.button
                 type="submit"
-                disabled={disabled || !isAuthenticated || !inputValue.trim()}
-                className="w-6 h-6 rounded-full bg-white/20 flex items-center justify-center text-white disabled:opacity-15 shrink-0"
+                aria-label="Send message"
+                disabled={disabled || !isAuthenticated || !onSendMessage || !inputValue.trim()}
+                className="size-9 rounded-full bg-amber-300 flex items-center justify-center text-black disabled:opacity-30 shrink-0"
                 whileTap={{ scale: 0.85 }}
               >
                 <Send className="w-3 h-3" />
