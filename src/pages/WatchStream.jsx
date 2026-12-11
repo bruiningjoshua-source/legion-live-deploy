@@ -63,6 +63,8 @@ export default function WatchStream() {
   const [liveStream, setLiveStream] = useState(null);
   const [needsPlaybackGesture, setNeedsPlaybackGesture] = useState(false);
   const [playbackError, setPlaybackError] = useState(null);
+  const [playbackAttempt, setPlaybackAttempt] = useState(0);
+  const viewerCleanupRef = useRef(null);
   const [ppvLocked, setPpvLocked] = useState(false);   // gated behind a PPV ticket
   const [floatingReactions, setFloatingReactions] = useState([]);
   const [showEndDialog, setShowEndDialog] = useState(false);
@@ -466,12 +468,16 @@ export default function WatchStream() {
     if (stream?.status !== 'live' || !streamId || localBroadcast || userPending) return;
     let mounted = true;
     let roomStarted = false;
+    let login;
     let unsubscribe;
+    let stage = 'token';
     setRoomJoined(false);
     setPlaybackError(null);
     setLiveStream(null);
+    setPpvLocked(false);
     const init = async () => {
-      const viewerId = `viewer_${crypto.randomUUID().replaceAll('-', '')}`;
+      const suffix = Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join('');
+      const viewerId = `viewer_${suffix}`;
       let res;
       try {
         res = await base44.functions.invoke('generateZegoToken', { roomId: streamId, userId: viewerId, role: 'audience' });
@@ -488,6 +494,9 @@ export default function WatchStream() {
       if (payload.code === 'PPV_TICKET_REQUIRED') { setPpvLocked(true); return; }
       const { appId, token, serverUrl } = payload;
       if (!appId || !token) throw new Error('No broadcast room token was returned.');
+      stage = 'room';
+      await viewerCleanupRef.current;
+      if (!mounted) return;
       await ZegoService.initialize(appId, serverUrl);
       if (!mounted) return;
       unsubscribe = ZegoService.onRoomEvent((event) => {
@@ -496,11 +505,9 @@ export default function WatchStream() {
           setPlaybackError(null);
           setLiveStream(event.remoteStream);
         }
-        if (event.type === 'remoteStreamFailed' && event.streamId === streamId) {
-          setPlaybackError('Could not play the broadcast. Refresh to try again.');
-        }
         if (event.type === 'remoteStreamRemoved' && event.streamId === streamId) {
           setLiveStream(null);
+          setPlaybackError('The live video was interrupted.');
         }
         if (event.type === 'userUpdate' && Array.isArray(event.userList)) {
           setLiveViewers(prev => {
@@ -525,28 +532,45 @@ export default function WatchStream() {
         }
       });
       roomStarted = true;
-      await ZegoService.loginRoom(streamId, viewerId, user?.full_name || 'Viewer', token);
+      login = ZegoService.loginRoom(streamId, payload.userId || viewerId, user?.full_name || 'Viewer', token);
+      await login;
       if (!mounted) return;
       setRoomJoined(true);
-      const remoteStreams = await ZegoService.getRemoteStreams();
-      const hostStream = remoteStreams.find(item => item.streamId === streamId)?.stream;
-      if (mounted && hostStream) {
+      stage = 'playback';
+      let hostStream;
+      try {
+        hostStream = await ZegoService.playRemoteStream(streamId);
+      } catch {
+        if (!mounted) return;
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        if (!mounted) return;
+        hostStream = await ZegoService.playRemoteStream(streamId);
+      }
+      if (mounted && ZegoService.getRemoteStreamById(streamId) === hostStream) {
         setPlaybackError(null);
         setLiveStream(hostStream);
       }
     };
     init().catch(err => {
       if (!mounted) return;
-      console.error('[WatchStream] Join failed:', err);
-      setPlaybackError('Could not connect to the broadcast. Refresh to try again.');
+      const errorCode = Number(err?.errorCode || err?.code) || undefined;
+      console.error('[WatchStream] Viewer connection failed:', { stage, errorCode });
+      if (stage === 'token' && /unauthorized|authentication required/i.test(err?.message || '')) {
+        setPlaybackError('Your session could not be verified. Try again or sign in again.');
+      } else {
+        setPlaybackError(stage === 'playback'
+          ? 'Connected to the room, but the broadcast didn’t start playing.'
+          : 'Could not connect to the broadcast.');
+      }
     });
     return () => {
       mounted = false;
       unsubscribe?.();
-      if (roomStarted) ZegoService.leave().catch(() => {});
-      document.body.classList.remove('fullscreen-lock');
+      if (roomStarted) {
+        viewerCleanupRef.current = login.catch(() => {}).then(() => ZegoService.leave()).catch(() => {});
+      }
     };
-  }, [stream?.status, streamId, localBroadcast, userPending, user?.email]);
+  }, [stream?.status, streamId, localBroadcast, userPending, user?.email, playbackAttempt, queryClient]);
 
   // Host heartbeat: the stream reaper ends streams with no heartbeat for ~90s.
   // GoLive only beats until it navigates here, so the broadcasting host must
@@ -799,7 +823,21 @@ export default function WatchStream() {
           {localBroadcast ? 'Show camera preview' : 'Tap to play with sound'}
         </Button>
       )}
-      {playbackError && <p role="alert" className="absolute inset-x-4 top-1/2 z-20 text-center text-sm text-white">{playbackError}</p>}
+      {!localBroadcast && !liveStream && (
+        <div className="pointer-events-none absolute inset-x-4 top-1/2 z-20 -translate-y-1/2 text-center text-sm text-white">
+          {playbackError ? (
+            <div className="pointer-events-auto mx-auto w-fit max-w-xs space-y-3 rounded-xl bg-stone-950/90 p-4">
+              <p role="alert">{playbackError}</p>
+              <Button onClick={() => {
+                setPlaybackError(null);
+                setPlaybackAttempt(attempt => attempt + 1);
+              }}>Retry connection</Button>
+            </div>
+          ) : (
+            <p role="status">{roomJoined ? 'Connecting to the live video…' : 'Joining the live room…'}</p>
+          )}
+        </div>
+      )}
 
       {entranceViewer && (
         <EntranceEffect
