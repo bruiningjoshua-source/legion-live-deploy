@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
-import { X, Maximize, Minimize, Radio, Download, Gamepad2 } from 'lucide-react';
+import { X, Maximize, Minimize, Radio, Download } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import GameThumbnail from '@/components/gaming/GameThumbnail';
 
 // Curated HTML5 games that can be embedded and played in-browser
 const PLAYABLE_GAMES = [
@@ -69,13 +70,7 @@ export default function PlayableGameModal({ game, onClose }) {
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 bg-black/80 border-b border-white/[0.06]">
           <div className="flex items-center gap-3">
-            {game.icon_url ? (
-              <img src={game.icon_url} alt="" className="w-10 h-10 rounded-lg object-cover" />
-            ) : (
-              <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center">
-                <Gamepad2 className="w-5 h-5 text-white" />
-              </div>
-            )}
+            <GameThumbnail coverUrl={game.icon_url} screenshotUrl={game.screenshot_url} className="w-10 h-10 rounded-lg" />
             <div>
               <h2 className="text-white font-bold text-sm">{game.title}</h2>
               <p className="text-white/40 text-xs">{game.developer || game.genre}</p>
@@ -130,9 +125,7 @@ export default function PlayableGameModal({ game, onClose }) {
             />
           ) : (
             <div className="text-center max-w-md">
-              {game.icon_url && (
-                <img src={game.icon_url} alt="" className="w-24 h-24 rounded-2xl object-cover mx-auto mb-6 shadow-2xl" />
-              )}
+              <GameThumbnail coverUrl={game.icon_url} screenshotUrl={game.screenshot_url} className="w-24 h-24 rounded-2xl mx-auto mb-6 shadow-2xl" />
               <h3 className="text-white font-bold text-xl mb-2">{game.title}</h3>
               <p className="text-white/50 text-sm mb-6">{game.description || 'This game requires a mobile device or external app to play.'}</p>
 

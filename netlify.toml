@@ -11,6 +11,9 @@
   #  - VITE_* and publishable keys are meant to be public.
   SECRETS_SCAN_OMIT_KEYS = "ZEGOCLOUD_RTMP_DOMAIN,ZEGOCLOUD_WHIP_AUTH_KEY,VITE_STRIPE_PUBLISHABLE_KEY,ZEGOCLOUD_APP_ID,VITE_SENTRY_DSN"
 
+[images]
+  remote_images = ['^https://images\.igdb\.com/igdb/image/upload/(t_cover_big|t_720p)/[a-zA-Z0-9_-]+\.jpg$']
+
 # Stripe webhook background function (15-min timeout vs 10s default)
 # Netlify detects background functions automatically from the -background suffix
 [[redirects]]
