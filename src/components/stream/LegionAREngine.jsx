@@ -12,6 +12,7 @@
  */
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { BackgroundSegmenter } from '@/lib/backgroundSegmentation';
 import { FaceMaskEngine, FACE_MASKS } from '@/lib/faceMaskEngine';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -25,6 +26,7 @@ import EffectStack from '@/components/ar/EffectStack';
 import { updateParticleSystem } from '@/components/ar/AdvancedParticle';
 import FilterMenuPanel from '@/components/ar/FilterMenuPanel';
 import GestureHUD from '@/components/ar/GestureHUD';
+import { StreamToolButton } from './StreamToolsRail';
 
 // ── FILTER DEFINITIONS ──────────────────────────────────────────────────
 const FILTERS = [
@@ -311,7 +313,7 @@ class Particle {
 }
 
 // ── MAIN ENGINE COMPONENT ─────────────────────────────────────────────────
-export default function LegionAREngine({ videoRef, onProcessedStream, isLive = false, openPanel, onPanelClose, initialTab, inPreview = false }) {
+export default function LegionAREngine({ videoRef, onProcessedStream, isLive = false, openPanel, onPanelClose, initialTab, toolTarget }) {
   const [activeFilter, setActiveFilter] = useState(FILTERS[0]);
   const [activeOverlay, setActiveOverlay] = useState(AR_OVERLAYS[0]);
   const [activeBg, setActiveBg] = useState(BG_EFFECTS[0]);
@@ -617,44 +619,20 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
         />
       )}
 
-      {/* AR Control Buttons — hug the LEFT EDGE, lower third (Bigo-style: keep
-          the center/face clear; tools live at the edges). */}
-      <div className={`absolute left-2 z-30 flex flex-col items-center gap-2.5 ${inPreview ? 'top-14' : 'bottom-[180px]'}`}>
-        {/* Quick FX panel */}
-        <button
+      {toolTarget && createPortal(<div role="group" aria-label="Video tools" className="grid gap-0.5">
+        <StreamToolButton icon={Sparkles} aria-expanded={showPanel}
           onClick={() => { setShowPanel(v => !v); setShowAdvancedPanel(false); }}
-          className="flex flex-col items-center gap-1"
         >
-          <div className={`w-10 h-10 rounded-full backdrop-blur border flex items-center justify-center transition-all ${
-            showPanel || isProcessing
-              ? 'bg-amber-500/30 border-amber-400/50 shadow-[0_0_12px_rgba(245,158,11,0.4)]'
-              : 'bg-black/40 border-white/10'
-          }`}>
-            <Sparkles className="w-4 h-4 text-white" />
-          </div>
-          <span className="text-white/60 text-[9px]">FX</span>
-          {isProcessing && (
-            <div className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-          )}
-        </button>
-
-        {/* Advanced Effects Studio */}
-        <button
+          Effects
+          {isProcessing && <span aria-label="Effects active" className="ml-auto size-1.5 rounded-full bg-amber-300" />}
+        </StreamToolButton>
+        <StreamToolButton icon={Layers} aria-expanded={showAdvancedPanel}
           onClick={() => { setShowAdvancedPanel(v => !v); setShowPanel(false); }}
-          className="flex flex-col items-center gap-1"
         >
-          <div className={`w-10 h-10 rounded-full backdrop-blur border flex items-center justify-center transition-all ${
-            showAdvancedPanel || advancedActive
-              ? 'bg-amber-500/30 border-purple-400/50 shadow-[0_0_12px_rgba(168,85,247,0.4)]'
-              : 'bg-black/40 border-white/10'
-          }`}>
-            <Layers className="w-4 h-4 text-white" />
-          </div>
-          <span className="text-white/60 text-[9px]">Studio</span>
-        </button>
-
-        {/* Hand/Face Tracking Toggle */}
-        <button
+          Studio
+          {advancedActive && <span aria-label="Studio effects active" className="ml-auto size-1.5 rounded-full bg-amber-300" />}
+        </StreamToolButton>
+        <StreamToolButton icon={Hand} aria-pressed={handTrackingEnabled}
           onClick={async () => {
             if (!handTrackingEnabled && !faceTrackingEnabled) {
               await ARBridge.enableHands();
@@ -670,18 +648,10 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
               setGesturesEnabled(false);
             }
           }}
-          className="flex flex-col items-center gap-1"
         >
-          <div className={`w-10 h-10 rounded-full backdrop-blur border flex items-center justify-center transition-all ${
-            handTrackingEnabled
-              ? 'bg-green-500/30 border-green-400/50 shadow-[0_0_12px_rgba(16,185,129,0.4)]'
-              : 'bg-black/40 border-white/10'
-          }`}>
-            <Hand className="w-4 h-4 text-white" />
-          </div>
-          <span className="text-white/60 text-[9px]">Track</span>
-        </button>
-      </div>
+          Tracking
+        </StreamToolButton>
+      </div>, toolTarget)}
 
       {/* Gesture HUD */}
       <GestureHUD enabled={gesturesEnabled} />

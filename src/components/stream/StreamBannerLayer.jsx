@@ -1,15 +1,18 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
+import { PanelsTopLeft, Plus } from 'lucide-react';
 import { supabase } from '@/lib/supabase/supabaseCore';
 import DraggableBanner from './DraggableBanner';
 import BannerEditModal from './BannerEditModal';
 import { toast } from 'sonner';
+import { StreamToolButton } from './StreamToolsRail';
 
 /**
  * StreamBannerLayer — renders all custom banners for a stream. The host can
  * toggle edit mode to drag/resize/add/edit banners; changes persist to
  * stream_banners and broadcast to viewers via realtime.
  */
-export default function StreamBannerLayer({ streamId, creatorEmail, isHost, containerRef }) {
+export default function StreamBannerLayer({ streamId, creatorEmail, isHost, containerRef, toolTarget }) {
   const [banners, setBanners] = useState([]);
   const [editMode, setEditMode] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -78,28 +81,17 @@ export default function StreamBannerLayer({ streamId, creatorEmail, isHost, cont
         />
       ))}
 
-      {/* Host banner toolbar */}
-      {isHost && (
-        <div className="absolute z-40 left-3 flex flex-col gap-2" style={{ bottom: '250px' }}>
-          <button
-            onClick={() => setEditMode(v => !v)}
-            className="w-10 h-10 rounded-full flex flex-col items-center justify-center backdrop-blur-md active:scale-95"
-            style={{ background: editMode ? '#f5a623' : 'rgba(26,21,16,0.7)', color: editMode ? '#000' : '#e8dcc8', border: '1px solid rgba(200,135,26,0.4)' }}
-            aria-label="Edit banners"
-          >
-            <span style={{ fontSize: '15px' }}>🎯</span>
-          </button>
+      {isHost && toolTarget && createPortal(
+        <div role="group" aria-label="Banner tools" className="grid gap-0.5 border-t border-white/10 pt-1">
+          <StreamToolButton icon={PanelsTopLeft} aria-pressed={editMode} onClick={() => setEditMode(v => !v)}>
+            Edit banners
+          </StreamToolButton>
           {editMode && (
-            <button
-              onClick={() => setEditing({ _new: true, kind: 'text', title: '', content: '' })}
-              className="w-10 h-10 rounded-full flex items-center justify-center backdrop-blur-md active:scale-95"
-              style={{ background: 'rgba(26,21,16,0.7)', color: '#e8dcc8', border: '1px solid rgba(200,135,26,0.4)' }}
-              aria-label="Add banner"
-            >
-              <span style={{ fontSize: '18px' }}>＋</span>
-            </button>
+            <StreamToolButton icon={Plus} onClick={() => setEditing({ _new: true, kind: 'text', title: '', content: '' })}>
+              Add banner
+            </StreamToolButton>
           )}
-        </div>
+        </div>, toolTarget
       )}
 
       {editing && (

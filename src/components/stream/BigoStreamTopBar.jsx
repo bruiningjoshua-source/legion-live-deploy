@@ -1,10 +1,10 @@
 import React from 'react';
-import { Check, Eye, Minimize2, PictureInPicture2, Plus, Share2, X, Zap } from 'lucide-react';
+import { Check, Eye, Minimize2, PictureInPicture2, Plus, Share2, Square, X, Zap } from 'lucide-react';
 
 const iconButton = 'grid size-10 shrink-0 place-items-center rounded-lg text-white/80 hover:bg-white/15 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300 disabled:opacity-40';
 
 export default function BigoStreamTopBar({
-  creator, stream, isHost, isFollowing, onFollowClick, onClose, onShare, onMinimize,
+  creator, stream, isHost, isFollowing, onFollowClick, onClose, onEndLive, endingLive, onShare, onMinimize,
   onPictureInPicture, onBoost, boosting, viewerCount = 0, onAvatarClick, onViewerListClick,
   children, details,
 }) {
@@ -28,7 +28,14 @@ export default function BigoStreamTopBar({
           </div>
           <button type="button" onClick={onShare} aria-label="Share stream" title="Share stream" className={iconButton}><Share2 className="size-4" /></button>
           <button type="button" onClick={onMinimize} aria-label="Minimize stream" title="Minimize stream" className={iconButton}><Minimize2 className="size-4" /></button>
-          <button type="button" onClick={onClose} aria-label={isHost ? 'End stream' : 'Leave stream'} title={isHost ? 'End stream' : 'Leave stream'} className={iconButton}><X className="size-5" /></button>
+          {onEndLive ? (
+            <button type="button" onClick={onEndLive} disabled={endingLive} aria-haspopup="dialog"
+              className="inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-red-400/35 bg-red-500/15 px-2.5 text-xs font-semibold text-red-100 hover:bg-red-500/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-300 disabled:opacity-50">
+              <Square aria-hidden="true" className="size-3 fill-current" /> End Live
+            </button>
+          ) : (
+            <button type="button" onClick={onClose} aria-label="Leave stream" title="Leave stream" className={iconButton}><X className="size-5" /></button>
+          )}
         </div>
         <div className="flex min-h-10 flex-wrap items-center gap-x-1 border-t border-white/10">
           <span className="inline-flex items-center gap-1.5 rounded bg-red-500/15 px-2 py-1 font-mono text-[10px] font-semibold tracking-wider text-red-200">
