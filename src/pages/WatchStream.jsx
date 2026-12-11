@@ -43,6 +43,7 @@ import RoomToolsSheet from '@/components/stream/RoomToolsSheet';
 import HostProfileSheet from '@/components/stream/HostProfileSheet';
 import WishlistSheet from '@/components/stream/WishlistSheet';
 import LegionAREngine from '@/components/stream/LegionAREngine';
+import StreamToolsRail from '@/components/stream/StreamToolsRail';
 
 export default function WatchStream() {
   const urlParams = new URLSearchParams(window.location.search);
@@ -193,6 +194,8 @@ export default function WatchStream() {
     (creator?.user_email === user?.email && user?.role === 'admin');
   const localBroadcast = ZegoService.publishStreamId === streamId ? ZegoService.getLocalStream() : null;
   const isHost = !!(localBroadcast || (user?.email && user.email === creator?.user_email));
+  const hostEmail = stream?.creator_email || creator?.user_email;
+  const canEndLive = stream?.status === 'live' && !!user?.email && user.email.toLowerCase() === hostEmail?.toLowerCase();
   const isModerator = !isHost && streamMods.some(m => m.email === user?.email);
   const canModerate = isHost || isModerator;
 
@@ -641,16 +644,19 @@ export default function WatchStream() {
 
   const followMutation = useToggleFollow({ user, creator, isFollowing });
   const _endStream = useEndStream({ stream, creator, pkBattle, liveStream: localBroadcast || liveStream });
-  const endStream = () => _endStream.mutate(null, {
-    onSuccess: () => {
-      if (liveStreamRef.current && typeof liveStreamRef.current !== 'boolean') {
-        liveStreamRef.current.getTracks().forEach(t => t.stop());
-        liveStreamRef.current = null;
+  const endStream = () => {
+    if (!canEndLive || _endStream.isPending) return;
+    _endStream.mutate(null, {
+      onSuccess: () => {
+        if (liveStreamRef.current && typeof liveStreamRef.current !== 'boolean') {
+          liveStreamRef.current.getTracks().forEach(t => t.stop());
+          liveStreamRef.current = null;
+        }
+        if (videoRef.current) videoRef.current.srcObject = null;
+        navigate(createPageUrl('Profile'));
       }
-      if (videoRef.current) videoRef.current.srcObject = null;
-      navigate(createPageUrl('Profile'));
-    }
-  });
+    });
+  };
 
   const handleDoubleTap = useCallback(() => {
     const emojis = ['❤️', '🔥', '💜', '✨', '🌟'];
@@ -683,7 +689,7 @@ export default function WatchStream() {
   // PPV paywall — the stream exists and is visible (title, host, cover), but the
   // player is locked until a ticket is purchased. The server also refuses to
   // issue a stream token without one, so this cannot be bypassed client-side.
-  if (ppvLocked) {
+  if (ppvLocked && !canEndLive) {
     return (
       <div className="fixed inset-0 bg-black flex items-center justify-center">
         <div className="text-center max-w-sm mx-auto px-6">
@@ -856,7 +862,9 @@ export default function WatchStream() {
         onBoost={boostStream}
         boosting={boosting}
         onViewerListClick={() => setShowViewerList(true)}
-        onClose={() => isHost ? setShowEndDialog(true) : navigate(createPageUrl('Home'))}
+        onClose={() => navigate(createPageUrl('Home'))}
+        onEndLive={canEndLive ? () => setShowEndDialog(true) : undefined}
+        endingLive={_endStream.isPending || !creator}
         onShare={async () => {
           const url = `${window.location.origin}${createPageUrl('WatchStream')}?id=${streamId}`;
           try {
@@ -896,14 +904,6 @@ export default function WatchStream() {
         <button type="button" onClick={() => setShowExpandedLeaderboard(true)} aria-label="Gift leaderboard" title="Gift leaderboard" className="grid size-10 place-items-center rounded-lg text-white/80 hover:bg-white/10"><Trophy className="size-4" /></button>
         {creator && <button type="button" onClick={() => setShowWishlist(true)} aria-label="Creator wishlist" title="Creator wishlist" className="grid size-10 place-items-center rounded-lg text-white/80 hover:bg-white/10"><Gift className="size-4" /></button>}
       </BigoStreamTopBar>
-
-      {/* Custom host banners (tip/gift goals, links, text) — draggable/resizable */}
-      <StreamBannerLayer
-        streamId={streamId}
-        creatorEmail={creator?.user_email}
-        isHost={isHost}
-        containerRef={streamContainerRef}
-      />
 
       {/* ── GIFT STREAK OVERLAY ── */}
       <GiftStreakOverlay recentGifts={recentGifts} leaderboard={[]} />
@@ -1006,8 +1006,8 @@ export default function WatchStream() {
       />
 
       <EndStreamDialog
-        isOpen={showEndDialog}
-        onConfirm={() => endStream()}
+        isOpen={canEndLive && showEndDialog}
+        onConfirm={endStream}
         onCancel={() => setShowEndDialog(false)}
         isPending={_endStream.isPending}
       />
@@ -1080,25 +1080,37 @@ export default function WatchStream() {
         )}
       </AnimatePresence>
 
-      {/* Magic filters — host applies AR to their own published stream via the real engine */}
-      {isHost && (
-        <LegionAREngine
-          videoRef={videoRef}
-          isLive={stream?.status === 'live'}
-          openPanel={showMagicPanel}
-          initialTab={magicInitialTab}
-          onPanelClose={() => setShowMagicPanel(false)}
-          onProcessedStream={(processed) => {
-            if (!processed) return;
-            const track = processed.getVideoTracks()[0];
-            if (track && typeof ZegoService.replaceTrack === 'function') {
-              ZegoService.replaceTrack(track).catch(err =>
-                console.warn('[LegionAR] replaceTrack:', err.message)
-              );
-            }
-          }}
-        />
-      )}
+      <StreamToolsRail enabled={isHost}
+        className="left-[max(0.5rem,env(safe-area-inset-left))] bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+3.75rem)] top-[calc(max(0.5rem,env(safe-area-inset-top))+8.75rem)] sm:left-[max(1.25rem,env(safe-area-inset-left))]">
+        {toolTarget => <>
+          {isHost && (
+            <LegionAREngine
+              videoRef={videoRef}
+              toolTarget={toolTarget}
+              isLive={stream?.status === 'live'}
+              openPanel={showMagicPanel}
+              initialTab={magicInitialTab}
+              onPanelClose={() => setShowMagicPanel(false)}
+              onProcessedStream={(processed) => {
+                if (!processed) return;
+                const track = processed.getVideoTracks()[0];
+                if (track && typeof ZegoService.replaceTrack === 'function') {
+                  ZegoService.replaceTrack(track).catch(err =>
+                    console.warn('[LegionAR] replaceTrack:', err.message)
+                  );
+                }
+              }}
+            />
+          )}
+          <StreamBannerLayer
+            streamId={streamId}
+            creatorEmail={creator?.user_email}
+            isHost={isHost}
+            containerRef={streamContainerRef}
+            toolTarget={toolTarget}
+          />
+        </>}
+      </StreamToolsRail>
 
       <AnimatePresence>
         {showWishlist && (

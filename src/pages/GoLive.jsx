@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
 import { Radio, FlipHorizontal, Gift, ArrowRight, X, Camera, Mic } from 'lucide-react';
 import LegionAREngine from '@/components/stream/LegionAREngine';
+import StreamToolsRail from '@/components/stream/StreamToolsRail';
 import CustomStreamBackground from '@/components/stream/CustomStreamBackground';
 import Soundboard from '@/components/stream/Soundboard';
 import LegionMoCap from '@/components/mocap/LegionMoCap';
@@ -426,19 +427,23 @@ export default function GoLive() {
               )}
               {streamType !== 'game_live' && streamType !== 'audio_live' && (
                 <>
-                  <LegionAREngine
-                    videoRef={videoRef}
-                    inPreview
-                    isLive={!!goLiveMutation.data}
-                    openPanel={activeTool === 'magic'}
-                    onPanelClose={() => setActiveTool(null)}
-                    onProcessedStream={(stream) => {
-                      const track = stream?.getVideoTracks()[0];
-                      if (track && typeof ZegoService.replaceTrack === 'function') {
-                        ZegoService.replaceTrack(track).catch(err => console.warn('[LegionAR] replaceTrack:', err.message));
-                      }
-                    }}
-                  />
+                  <StreamToolsRail className="bottom-12 left-3 top-14">
+                    {toolTarget => (
+                      <LegionAREngine
+                        videoRef={videoRef}
+                        toolTarget={toolTarget}
+                        isLive={!!goLiveMutation.data}
+                        openPanel={activeTool === 'magic'}
+                        onPanelClose={() => setActiveTool(null)}
+                        onProcessedStream={(stream) => {
+                          const track = stream?.getVideoTracks()[0];
+                          if (track && typeof ZegoService.replaceTrack === 'function') {
+                            ZegoService.replaceTrack(track).catch(err => console.warn('[LegionAR] replaceTrack:', err.message));
+                          }
+                        }}
+                      />
+                    )}
+                  </StreamToolsRail>
                   {mocapMode && (
                     <LegionMoCap
                       videoRef={videoRef}
