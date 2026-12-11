@@ -311,7 +311,7 @@ class Particle {
 }
 
 // ── MAIN ENGINE COMPONENT ─────────────────────────────────────────────────
-export default function LegionAREngine({ videoRef, onProcessedStream, isLive = false, openPanel, onPanelClose, initialTab }) {
+export default function LegionAREngine({ videoRef, onProcessedStream, isLive = false, openPanel, onPanelClose, initialTab, inPreview = false }) {
   const [activeFilter, setActiveFilter] = useState(FILTERS[0]);
   const [activeOverlay, setActiveOverlay] = useState(AR_OVERLAYS[0]);
   const [activeBg, setActiveBg] = useState(BG_EFFECTS[0]);
@@ -612,15 +612,14 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
       {isProcessing && (
         <canvas
           ref={canvasRef}
-          className="absolute inset-0 w-full h-full object-cover"
+          className="absolute inset-0 w-full h-full object-contain"
           style={{ zIndex: 2, pointerEvents: 'none' }}
         />
       )}
 
       {/* AR Control Buttons — hug the LEFT EDGE, lower third (Bigo-style: keep
           the center/face clear; tools live at the edges). */}
-      <div className="absolute left-2 z-30 flex flex-col items-center gap-2.5"
-        style={{ bottom: '180px' }}>
+      <div className={`absolute left-2 z-30 flex flex-col items-center gap-2.5 ${inPreview ? 'top-14' : 'bottom-[180px]'}`}>
         {/* Quick FX panel */}
         <button
           onClick={() => { setShowPanel(v => !v); setShowAdvancedPanel(false); }}

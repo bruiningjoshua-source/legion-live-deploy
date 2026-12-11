@@ -6,7 +6,7 @@ import { useQueryClient, useMutation } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
 import { Button } from "@/components/ui/button";
-import { Radio } from 'lucide-react';
+import { Gift, Radio, Settings2, Shield, Trophy } from 'lucide-react';
 import { AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 import {
@@ -23,7 +23,6 @@ import GiftStreakOverlay from '@/components/stream/GiftStreakOverlay';
 import SpinWheel from '@/components/stream/SpinWheel';
 import StreamLottery from '@/components/stream/StreamLottery';
 import ViewerChallenge from '@/components/stream/ViewerChallenge';
-import GiftLeaderboard from '@/components/stream/GiftLeaderboard';
 import ExpandedGiftLeaderboard from '@/components/stream/ExpandedGiftLeaderboard';
 import PKBattleOverlay from '@/components/pk/PKBattleOverlay';
 import BigoMultiPanel from '@/components/stream/BigoMultiPanel';
@@ -577,9 +576,19 @@ export default function WatchStream() {
     onMutate: (data) => {
       const msg = ChatService.createOptimisticMessage({ streamId, user, messageData: data, wallet });
       setChatMessages(prev => [...prev, msg]);
+      return msg.id;
     },
-    onError: (err) => toast.error(err.message || 'Unable to send message.'),
+    onError: (err, _data, optimisticId) => {
+      setChatMessages(prev => prev.filter(message => message.id !== optimisticId));
+      toast.error(err.message || 'Unable to send message.');
+    },
   });
+
+  const chat = (
+    <BulletChat messages={chatMessages} maxMessages={10} isAuthenticated={!!user}
+      disabled={chatMutedAll && !isHost} recentChatters={ChatService.getRecentChatters(chatMessages.slice(-30))}
+      onSendMessage={sendMessageMutation.mutate} />
+  );
 
   const _sendGift = useSendGift({ user, wallet, creator, stream, creatorCanReceiveGifts });
   const sendGift = ({ gift, quantity }) => {
@@ -678,28 +687,7 @@ export default function WatchStream() {
         stream={stream}
         creator={creator}
         isHost={isHost}
-        chatSlot={
-          <div className="w-full px-3 pb-24">
-            <BulletChat messages={chatMessages} maxMessages={10} />
-            <BigoStreamBottomBar
-              isHost={isHost}
-              onSendMessage={() => {
-                const msg = prompt('Say something...');
-                if (msg?.trim()) {
-                  base44.entities.ChatMessage.create({
-                    stream_id: streamId,
-                    sender_email: user?.email,
-                    sender_name: user?.full_name || 'Viewer',
-                    message: msg.trim(),
-                    message_type: 'text',
-                  });
-                }
-              }}
-              onGiftClick={() => {}}
-              onMenuClick={() => {}}
-            />
-          </div>
-        }
+        chatSlot={<div className="mx-auto max-w-sm px-3 pb-4">{chat}</div>}
       />
     );
   }
@@ -757,7 +745,7 @@ export default function WatchStream() {
   const isAudioOnly = stream?.stream_type === 'audio_live';
 
   return (
-    <div ref={streamContainerRef} className="fixed inset-0 bg-black z-40 overflow-hidden">
+    <div ref={streamContainerRef} className="fixed inset-0 z-40 overflow-hidden bg-[#0c0b0a]">
       {/* Audio-only streams show NO video — a decorative host avatar + seat
           chairs instead, matching Bigo's Audio LIVE layout. The <video>
           element still mounts (hidden) so ZegoService's audio pipeline has
@@ -780,7 +768,7 @@ export default function WatchStream() {
       <video
         ref={attachVideoElement}
         autoPlay playsInline
-        className={isAudioOnly ? 'hidden' : 'absolute inset-0 w-full h-full object-cover'}
+        className={isAudioOnly ? 'hidden' : 'absolute inset-0 size-full object-contain'}
       />
       {needsPlaybackGesture && (
         <Button className="absolute left-1/2 top-1/2 z-20 -translate-x-1/2 -translate-y-1/2" onClick={async () => {
@@ -805,24 +793,16 @@ export default function WatchStream() {
         />
       )}
 
-      {/* Top gradient */}
-      <div className="absolute top-0 left-0 right-0 h-32 bg-gradient-to-b from-black/60 to-transparent z-10 pointer-events-none" />
-
-      {/* Bottom gradient */}
-      <div className="absolute bottom-0 left-0 right-0 h-72 bg-gradient-to-t from-black/80 via-black/30 to-transparent z-10 pointer-events-none" />
-
       {/* ── BIGO TOP BAR ── */}
       <BigoStreamTopBar
         creator={creator}
         stream={stream}
-        user={user}
         isHost={isHost}
         isFollowing={isFollowing}
         onFollowClick={() => followMutation?.mutate()}
         onBoost={boostStream}
         boosting={boosting}
         onViewerListClick={() => setShowViewerList(true)}
-        viewerAvatars={presenceViewers.map(v => v.avatar_url).filter(Boolean)}
         onClose={() => isHost ? setShowEndDialog(true) : navigate(createPageUrl('Home'))}
         onShare={async () => {
           const url = `${window.location.origin}${createPageUrl('WatchStream')}?id=${streamId}`;
@@ -842,10 +822,27 @@ export default function WatchStream() {
           });
           navigate(createPageUrl('Home'));
         }}
-        onPictureInPicture={() => enterPictureInPicture(videoRef.current)}
+        onPictureInPicture={!isAudioOnly && document.pictureInPictureEnabled ? () => enterPictureInPicture(videoRef.current) : undefined}
         viewerCount={stream?.viewer_count || 0}
         onAvatarClick={() => setShowHostProfile(true)}
-      />
+        details={stream?.tip_goal_amount > 0 && (
+          <div className="border-t border-white/10 py-2">
+            <div className="mb-1 flex justify-between gap-2 text-xs">
+              <span className="truncate text-white/70">{stream.tip_goal_label || 'Tip goal'}</span>
+              <span className="shrink-0 font-semibold tabular-nums text-amber-200">
+                ${(stream.tip_goal_current || 0).toFixed(0)} / ${stream.tip_goal_amount}
+              </span>
+            </div>
+            <progress className="block h-1 w-full overflow-hidden rounded-full bg-white/10 [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-amber-300 [&::-moz-progress-bar]:bg-amber-300"
+              aria-label={stream.tip_goal_label || 'Tip goal'} value={stream.tip_goal_current || 0} max={stream.tip_goal_amount} />
+          </div>
+        )}
+      >
+        {isHost && <button type="button" onClick={() => setShowHostControls(v => !v)} aria-label="Host controls" title="Host controls" className="grid size-10 place-items-center rounded-lg text-amber-200 hover:bg-white/10"><Settings2 className="size-4" /></button>}
+        {isModerator && <button type="button" onClick={() => setShowModerationPanel(true)} aria-label="Moderate stream" title="Moderate stream" className="grid size-10 place-items-center rounded-lg text-amber-200 hover:bg-white/10"><Shield className="size-4" /></button>}
+        <button type="button" onClick={() => setShowExpandedLeaderboard(true)} aria-label="Gift leaderboard" title="Gift leaderboard" className="grid size-10 place-items-center rounded-lg text-white/80 hover:bg-white/10"><Trophy className="size-4" /></button>
+        {creator && <button type="button" onClick={() => setShowWishlist(true)} aria-label="Creator wishlist" title="Creator wishlist" className="grid size-10 place-items-center rounded-lg text-white/80 hover:bg-white/10"><Gift className="size-4" /></button>}
+      </BigoStreamTopBar>
 
       {/* Custom host banners (tip/gift goals, links, text) — draggable/resizable */}
       <StreamBannerLayer
@@ -855,122 +852,31 @@ export default function WatchStream() {
         containerRef={streamContainerRef}
       />
 
-      {/* ── HOST END STREAM + CONTROLS — top-right cluster, clear of leaderboard ── */}
-      {isHost && (
-        <div className="absolute z-30 right-3 flex items-center gap-2"
-          style={{ top: 'calc(max(12px, env(safe-area-inset-top)) + 92px)' }}>
-          <button
-            onClick={() => setShowHostControls(v => !v)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold backdrop-blur-md active:scale-95 transition-transform"
-            style={{ background: 'rgba(26,21,16,0.7)', border: '1px solid rgba(200,135,26,0.35)', color: '#e8dcc8' }}>
-            <span style={{ fontSize: '11px' }}>⚙</span> Controls
-          </button>
-          <button
-            onClick={() => setShowEndDialog(true)}
-            aria-label="End stream"
-            className="w-8 h-8 rounded-full flex items-center justify-center backdrop-blur-md active:scale-95 transition-transform"
-            style={{ background: 'rgba(26,21,16,0.7)', border: '1px solid rgba(196,42,42,0.5)', color: '#ff9a9a' }}>
-            <span style={{ fontSize: '13px' }}>✕</span>
-          </button>
-        </div>
-      )}
-
-      {/* Appointed moderators (not host) get a Moderate button */}
-      {isModerator && (
-        <div className="absolute z-30 right-3 flex items-center gap-2"
-          style={{ top: 'calc(max(12px, env(safe-area-inset-top)) + 92px)' }}>
-          <button
-            onClick={() => setShowModerationPanel(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold backdrop-blur-md active:scale-95 transition-transform"
-            style={{ background: 'rgba(26,21,16,0.7)', border: '1px solid rgba(96,165,250,0.4)', color: '#bfdbfe' }}>
-            <span style={{ fontSize: '11px' }}>🛡</span> Moderate
-          </button>
-        </div>
-      )}
-
-      {/* ── GIFT LEADERBOARD (below top bar, left side) ── */}
-      <div className="absolute z-20 left-3 flex items-center gap-2"
-        style={{ top: 'calc(max(12px, env(safe-area-inset-top)) + 72px)' }}>
-        {/* Wishlist supporters - small avatars */}
-        <button onClick={() => setShowWishlist(true)} className="flex items-center">
-          <div className="flex -space-x-1">
-            {[0,1].map(i => (
-              <div key={i} className="w-6 h-6 rounded-full border border-black bg-white/10 flex items-center justify-center overflow-hidden">
-                <span className="text-[9px] opacity-40">?</span>
-              </div>
-            ))}
-          </div>
-          <span className="text-white/30 text-[9px] ml-1">0/10</span>
-        </button>
-      </div>
-
       {/* ── GIFT STREAK OVERLAY ── */}
       <GiftStreakOverlay recentGifts={recentGifts} leaderboard={[]} />
 
-      {/* ── GIFT LEADERBOARD (top right below row 2) ── */}
-      <div className="absolute z-20 right-3"
-        style={{ top: 'calc(max(12px, env(safe-area-inset-top)) + 72px)' }}>
-        <GiftLeaderboard streamId={streamId} onExpand={() => setShowExpandedLeaderboard(true)} />
-      </div>
-
-      {/* ── TIP GOAL BAR ── */}
-      {stream?.tip_goal_amount > 0 && (
-        <div className="absolute z-20 left-3 right-3"
-          style={{ top: 'calc(max(12px, env(safe-area-inset-top)) + 110px)' }}>
-          <div className="bg-black/40 backdrop-blur border border-white/10 rounded-xl px-3 py-2">
-            <div className="flex items-center justify-between mb-1">
-              <span className="text-white/60 text-[10px]">{stream.tip_goal_label || 'Tip Goal'}</span>
-              <span className="text-amber-400 text-[10px] font-bold">
-                ${(stream.tip_goal_current || 0).toFixed(0)} / ${stream.tip_goal_amount}
-              </span>
-            </div>
-            <div className="w-full h-1 bg-white/10 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-amber-500 to-amber-400 rounded-full transition-all duration-500"
-                style={{ width: `${Math.min(100, ((stream.tip_goal_current || 0) / stream.tip_goal_amount) * 100)}%` }}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── BULLET CHAT ── */}
-      <div className="absolute z-20 left-0 right-16"
-        style={{ bottom: 'calc(max(8px, env(safe-area-inset-bottom)) + 56px)' }}>
-        <BulletChat messages={chatMessages} maxMessages={10} />
-      </div>
-
-      {/* ── BIGO BOTTOM BAR ── */}
-      <BigoStreamBottomBar
-        isHost={isHost}
-        onSendMessage={() => {
-          const msg = prompt('Say something...');
-          if (msg?.trim()) {
-            base44.entities.ChatMessage.create({
-              stream_id: streamId,
-              sender_email: user?.email,
-              sender_name: user?.full_name || 'Viewer',
-              message: msg.trim(),
-              message_type: 'text'
-            }).catch(() => {});
-          }
-        }}
-        onEmojiClick={(emoji) => {
-          setFloatingReactions(prev => [...prev.slice(-15), { id: Date.now() + Math.random(), emoji }]);
-        }}
-        onMenuClick={() => setShowRoomTools(true)}
-        giftingEnabled={true}
-        onGiftClick={() => {
-          if (creatorCanReceiveGifts) {
-            setShowGiftPanel(true);
-          } else {
-            toast.info(`${creator?.display_name || 'This creator'} hasn't enabled gifts yet — they need to finish payout setup first.`);
-          }
-        }}
-        onLottoClick={() => setShowChannelPoints(v => !v)}
-        onPKClick={() => setShowChallenge(true)}
-        onMissionClick={() => setShowSpinWheel(true)}
-      />
+      <footer className="pointer-events-none absolute inset-x-0 bottom-0 z-30 mx-auto max-w-screen-xl px-2 sm:px-5"
+        style={{ paddingBottom: 'max(8px, env(safe-area-inset-bottom))' }}>
+        <div hidden={!showChat}>{chat}</div>
+        <BigoStreamBottomBar
+          showChat={showChat}
+          onToggleChat={() => setShowChat(v => !v)}
+          onEmojiClick={(emoji) => {
+            setFloatingReactions(prev => [...prev.slice(-15), { id: Date.now() + Math.random(), emoji }]);
+          }}
+          onMenuClick={() => setShowRoomTools(true)}
+          onGiftClick={isHost ? undefined : () => {
+            if (creatorCanReceiveGifts) {
+              setShowGiftPanel(true);
+            } else {
+              toast.info(`${creator?.display_name || 'This creator'} hasn't enabled gifts yet — they need to finish payout setup first.`);
+            }
+          }}
+          onLottoClick={() => setShowChannelPoints(v => !v)}
+          onPKClick={() => setShowChallenge(true)}
+          onMissionClick={() => setShowSpinWheel(true)}
+        />
+      </footer>
 
       {/* ── OVERLAYS ── */}
       <AnimatePresence>

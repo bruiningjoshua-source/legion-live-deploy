@@ -14,28 +14,23 @@ const TOOLS = [
   { id: 'obs',      icon: Monitor,  label: 'OBS' },
 ];
 
-export default function GoLiveToolbar({ activeTool, onToolSelect }) {
+export default function GoLiveToolbar({ activeTool, onToolSelect, audioOnly, disabled }) {
+  const tools = audioOnly ? TOOLS.filter(tool => ['seats', 'theme', 'obs'].includes(tool.id)) : TOOLS;
   return (
-    <div className="flex items-center justify-around px-6">
-      {TOOLS.map(tool => {
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(60px,1fr))] gap-1.5">
+      {tools.map(tool => {
         const Icon = tool.icon;
         const active = activeTool === tool.id;
         return (
           <button
             key={tool.id}
+            type="button"
+            disabled={disabled}
             onClick={() => onToolSelect(active ? null : tool.id)}
-            className="flex flex-col items-center gap-1 active:scale-90 transition-transform"
+            className={`flex min-h-12 items-center justify-center gap-1.5 rounded-lg border px-1 text-[10px] font-semibold transition-colors ${active ? 'border-amber-300/50 bg-amber-300/10 text-amber-200' : 'border-white/10 bg-white/5 text-white/75 hover:bg-white/10'}`}
           >
-            <div className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-all ${
-              active
-                ? 'bg-amber-500/25 border border-purple-400/50'
-                : 'bg-white/[0.06] border border-white/[0.08]'
-            }`}>
-              <Icon className={`w-5 h-5 ${active ? 'text-amber-300' : 'text-white/60'}`} />
-            </div>
-            <span className={`text-[10px] font-medium ${active ? 'text-amber-300' : 'text-white/50'}`}>
-              {tool.label}
-            </span>
+            <Icon className="size-3.5 shrink-0" />
+            {tool.label}
           </button>
         );
       })}
