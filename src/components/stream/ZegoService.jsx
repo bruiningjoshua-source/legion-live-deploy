@@ -21,6 +21,7 @@ class ZegoStreamingService {
     this.screenStream = null;
     this.remoteStreams = new Map();   // streamID → MediaStream
     this.remoteUserMap = new Map();   // streamID → { userId, userName }
+    this.pendingRemoteStreams = new Map();
     this.statsInterval = null;
     this.qualityCallbacks = [];
     this.roomEventCallbacks = [];
@@ -116,12 +117,13 @@ class ZegoStreamingService {
 
     // ── Stream add / remove ──
     this.engine.on('roomStreamUpdate', async (roomID, updateType, streamList) => {
+      if (roomID !== this.roomId || this._leaving) return;
       console.log(`[Zego] Stream update in ${roomID}: ${updateType}`, streamList.map(s => s.streamID));
 
       if (updateType === 'ADD') {
         for (const stream of streamList) {
           try {
-            await this._playRemoteStream(stream.streamID, stream.user);
+            await this.playRemoteStream(stream.streamID, stream.user);
           } catch {
             this._notifyRoomEvent({ type: 'remoteStreamFailed', streamId: stream.streamID });
           }
@@ -353,35 +355,37 @@ class ZegoStreamingService {
 
   // ─── REMOTE STREAMS ────────────────────────────────────────────
 
-  async _playRemoteStream(streamId, userInfo) {
-    try {
-      const playOption = {
-        // 0 = RTC (real-time WebRTC). The host publishes over WebRTC, so viewers
-        // must play from the RTC network, NOT CDN. resourceMode 2 (CDN-only) was
-        // causing viewers to wait for a CDN stream that isn't there → black screen.
-        resourceMode: 0,
-        adaptiveSwitch: true,
-      };
-      const remoteStream = await this.engine.startPlayingStream(streamId, playOption);
-      this.remoteStreams.set(streamId, remoteStream);
-      if (userInfo) {
-        this.remoteUserMap.set(streamId, {
-          userId: userInfo.userID || streamId,
-          userName: userInfo.userName || 'Unknown'
-        });
-      }
+  async playRemoteStream(streamId, userInfo) {
+    const engine = this.engine;
+    const roomId = this.roomId;
+    if (!engine || !roomId || this._leaving) throw new Error('No active broadcast room.');
+    if (userInfo) {
+      this.remoteUserMap.set(streamId, {
+        userId: userInfo.userID || streamId,
+        userName: userInfo.userName || 'Unknown',
+      });
+    }
+    if (this.remoteStreams.has(streamId)) return this.remoteStreams.get(streamId);
+    if (this.pendingRemoteStreams.has(streamId)) return this.pendingRemoteStreams.get(streamId);
 
-      console.log('[Zego] Playing remote stream:', streamId);
-      // Notify listeners (e.g. WatchStream) who will attach to their own videoRef
+    const isCurrent = () => this.pendingRemoteStreams.get(streamId) === pending &&
+      this.roomId === roomId && !this._leaving;
+    const pending = Promise.resolve().then(async () => {
+      if (!isCurrent()) throw new Error('Broadcast playback was cancelled.');
+      const remoteStream = await engine.startPlayingStream(streamId, { resourceMode: 0 });
+      if (!isCurrent()) throw new Error('Broadcast playback was cancelled.');
+      this.remoteStreams.set(streamId, remoteStream);
       this._notifyRoomEvent({ type: 'remoteStreamAdded', streamId, remoteStream, userInfo });
       return remoteStream;
-    } catch (e) {
-      console.error('[Zego] Play remote stream error:', streamId, e);
-      throw e;
-    }
+    }).finally(() => {
+      if (this.pendingRemoteStreams.get(streamId) === pending) this.pendingRemoteStreams.delete(streamId);
+    });
+    this.pendingRemoteStreams.set(streamId, pending);
+    return pending;
   }
 
   _stopRemoteStream(streamId) {
+    this.pendingRemoteStreams.delete(streamId);
     try {
       this.engine.stopPlayingStream(streamId);
     } catch (e) {
@@ -401,7 +405,7 @@ class ZegoStreamingService {
         if (streamList?.length) {
           for (const s of streamList) {
             if (!this.remoteStreams.has(s.streamID)) {
-              await this._playRemoteStream(s.streamID, s.user);
+              await this.playRemoteStream(s.streamID, s.user);
             }
           }
         }
@@ -660,11 +664,12 @@ class ZegoStreamingService {
 
     // Stop all remote streams
     if (engine) {
-      for (const streamId of this.remoteStreams.keys()) {
+      for (const streamId of new Set([...this.remoteStreams.keys(), ...this.pendingRemoteStreams.keys()])) {
         try { engine.stopPlayingStream(streamId); } catch (e) {}
       }
     }
     this.remoteStreams.clear();
+    this.pendingRemoteStreams.clear();
     this.remoteUserMap.clear();
 
     // Leave room
