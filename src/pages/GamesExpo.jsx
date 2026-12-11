@@ -12,6 +12,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import PlayableGameModal, { PLAYABLE_GAMES } from '@/components/gaming/PlayableGameModal';
 import ScreenShareSetupModal from '@/components/gaming/ScreenShareSetupModal';
 import GooglePlaySearch from '@/components/gaming/GooglePlaySearch';
+import GameThumbnail from '@/components/gaming/GameThumbnail';
 
 const GENRE_FILTERS = [
   { id: 'all', label: 'All' },
@@ -52,31 +53,11 @@ function GameCard({ game, onPlay, onStream }) {
     >
       {/* Thumbnail */}
       <div className="relative aspect-square bg-gradient-to-br from-stone-900 to-stone-800 overflow-hidden">
-        {game.icon_url ? (
-          <img src={game.icon_url} alt={game.title}
-            loading="lazy"
-            onError={(e) => {
-              // Cover failed to load — swap to the placeholder instead of a
-              // broken-image box.
-              e.currentTarget.style.display = 'none';
-              const ph = e.currentTarget.parentElement?.querySelector('[data-cover-fallback]');
-              if (ph) ph.style.display = 'flex';
-            }}
-            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
-        ) : (game._emoji || game.emoji) ? (
-          <div className="w-full h-full flex items-center justify-center text-5xl bg-gradient-to-br from-stone-900 to-stone-800">
-            {game._emoji || game.emoji}
-          </div>
-        ) : (
-          <div className="w-full h-full flex items-center justify-center">
-            <Gamepad2 className="w-10 h-10 text-white/10" />
-          </div>
-        )}
-        {/* Shown only if the cover image fails to load */}
-        <div data-cover-fallback style={{ display: 'none' }}
-          className="absolute inset-0 w-full h-full items-center justify-center bg-gradient-to-br from-stone-900 to-stone-800">
-          <Gamepad2 className="w-10 h-10 text-white/20" />
-        </div>
+        <GameThumbnail
+          coverUrl={game.icon_url}
+          screenshotUrl={game.screenshot_url}
+          className="w-full h-full group-hover:scale-105 transition-transform duration-300"
+        />
 
         {/* Overlay badges */}
         <div className="absolute top-2 left-2 flex flex-col gap-1">
@@ -173,6 +154,7 @@ export default function GamesExpo() {
         id: g.id,
         title: g.name,
         icon_url: g.cover_url,
+        screenshot_url: g.screenshot_url,
         genre: (g.genres || [])[0] || null,
         platform: (g.platforms || []).join(', '),
         rating: g.rating ? g.rating / 10 : null,
@@ -201,6 +183,7 @@ export default function GamesExpo() {
         id: g.id,
         title: g.name,
         icon_url: g.cover_url,           // real IGDB cover art
+        screenshot_url: g.screenshot_url,
         genre: (g.genres || [])[0] || null,
         platform: (g.platforms || []).join(', '),
         rating: g.rating ? g.rating / 10 : null,
@@ -219,7 +202,6 @@ export default function GamesExpo() {
 
     // Seeded emoji placeholder games removed — the DB catalog is now real IGDB
     // data with cover art, so the emoji stand-ins are no longer needed.
-    const seededAAA = [];
     const builtInGames = PLAYABLE_GAMES
       .filter(pg => !dbTitles.has(pg.title.toLowerCase()))
       .map(pg => ({
