@@ -41,6 +41,7 @@ import { format } from 'date-fns';
 import { toast } from 'sonner';
 import formatCount from '@/components/shared/FormatCount';
 import ScheduleManager from '@/components/creator/ScheduleManager';
+import PrivateReplayLibrary from '@/components/stream/PrivateReplayLibrary';
 
 const REVIEW_STATUS_CONFIG = {
   pending: { icon: Clock, color: 'text-yellow-400', bg: 'bg-yellow-500/20', label: 'Under Review' },
@@ -187,7 +188,7 @@ export default function CreatorStudio() {
 
         {/* Tabs */}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-5">
-          <TabsList className="w-full grid grid-cols-3 bg-white/[0.03] border border-white/8 p-1 rounded-xl h-auto">
+          <TabsList className="w-full grid grid-cols-2 sm:grid-cols-4 bg-white/[0.03] border border-white/8 p-1 rounded-xl h-auto">
             <TabsTrigger value="content" className="data-[state=active]:bg-amber-600 data-[state=active]:text-black rounded-lg text-xs py-2">
               <Video className="w-3.5 h-3.5 mr-1" /> Content
             </TabsTrigger>
@@ -196,6 +197,9 @@ export default function CreatorStudio() {
             </TabsTrigger>
             <TabsTrigger value="schedule" className="data-[state=active]:bg-amber-600 data-[state=active]:text-black rounded-lg text-xs py-2">
               📅 <span className="ml-1">Schedule</span>
+            </TabsTrigger>
+            <TabsTrigger value="replays" className="data-[state=active]:bg-amber-600 data-[state=active]:text-black rounded-lg text-xs py-2">
+              <Lock className="w-3.5 h-3.5 mr-1" /> Private replays
             </TabsTrigger>
           </TabsList>
 
@@ -392,6 +396,10 @@ export default function CreatorStudio() {
 
           <TabsContent value="schedule" className="space-y-6">
             <ScheduleManager creator={creator} user={user} />
+          </TabsContent>
+          <TabsContent value="replays" className="space-y-3">
+            <h2 className="text-lg font-semibold text-white">Private replays</h2>
+            <PrivateReplayLibrary key={user.email} accountKey={user.email} />
           </TabsContent>
         </Tabs>
       </div>

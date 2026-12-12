@@ -25,6 +25,9 @@ import { motion } from 'framer-motion';
 import { toast } from 'sonner';
 import EndStreamDialog from '@/components/stream/EndStreamDialog';
 import ZegoService from '@/components/stream/ZegoService';
+import LegionAREngine from '@/components/stream/LegionAREngine';
+import StreamToolsRail from '@/components/stream/StreamToolsRail';
+import useBroadcastTools from '@/components/stream/useBroadcastTools';
 
 export default function AffiliateGoLive() {
   const navigate = useNavigate();
@@ -37,11 +40,13 @@ export default function AffiliateGoLive() {
   const [streamTitle, setStreamTitle] = useState('');
   const [cameraStream, setCameraStream] = useState(null);
   const [isLive, setIsLive] = useState(false);
-  const [cameraMirrored, setCameraMirrored] = useState(true);
+  const [cameraMirrored, setCameraMirrored] = useState(false);
   const [showEndDialog, setShowEndDialog] = useState(false);
   const [activeStream, setActiveStream] = useState(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [showProductOverlay, setShowProductOverlay] = useState(true);
+  const localBroadcast = isLive && ZegoService.publishStreamId === activeStream?.id ? ZegoService.getLocalStream() : null;
+  const broadcast = useBroadcastTools(activeStream?.id, localBroadcast);
   
   // Live stats
   const [liveStats, setLiveStats] = useState({
@@ -79,12 +84,16 @@ export default function AffiliateGoLive() {
 
   // Request camera on mount
   useEffect(() => {
+    let closed = false;
+    let preview;
     const initCamera = async () => {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: 'user' },
           audio: { echoCancellation: true, noiseSuppression: true }
         });
+        if (closed) { stream.getTracks().forEach(track => track.stop()); return; }
+        preview = stream;
         setCameraStream(stream);
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
@@ -96,9 +105,8 @@ export default function AffiliateGoLive() {
     initCamera();
 
     return () => {
-      if (cameraStream) {
-        cameraStream.getTracks().forEach(track => track.stop());
-      }
+      closed = true;
+      preview?.getTracks().forEach(track => track.stop());
     };
   }, []);
 
@@ -119,15 +127,20 @@ export default function AffiliateGoLive() {
       // Use 'mktplace_' prefix to completely isolate from Legion Live rooms
       const marketplaceRoomId = `mktplace_${stream.id}`;
       const userId = user.email.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 32);
-      const tokenRes = await base44.functions.invoke('generateZegoToken', {
-        roomId: marketplaceRoomId, userId, role: 'host',
-      });
-      const { appId, token, serverUrl } = tokenRes.data || {};
-      if (appId && token) {
+      try {
+        const tokenRes = await base44.functions.invoke('generateZegoToken', {
+          roomId: marketplaceRoomId, userId, role: 'host',
+        });
+        const { appId, token, serverUrl } = tokenRes.data || {};
+        if (!appId || !token) throw new Error('Could not open the broadcast room.');
         await ZegoService.initialize(appId, serverUrl);
         await ZegoService.loginRoom(marketplaceRoomId, userId, user.full_name || 'Host', token);
-        await ZegoService.createLocalStream();
+        await ZegoService.createLocalStream({ source: cameraStream?.clone() });
         await ZegoService.startPublishing(stream.id);
+      } catch (error) {
+        await ZegoService.leave().catch(() => {});
+        await base44.entities.AffiliateLiveStream.update(stream.id, { status: 'ended', ended_at: new Date().toISOString() }).catch(() => {});
+        throw error;
       }
 
       return stream;
@@ -224,8 +237,12 @@ export default function AffiliateGoLive() {
         playsInline
         muted
         className="w-full h-full object-cover"
-        style={cameraMirrored ? { transform: 'scaleX(-1)' } : undefined}
+        style={!isLive ? { transform: 'scaleX(-1)' } : undefined}
       />
+      {localBroadcast && <StreamToolsRail className="bottom-24 left-4 top-32">
+        {toolTarget => <LegionAREngine broadcastStream={localBroadcast} getCameraSource={broadcast.getCameraSource}
+          mirrored={cameraMirrored} toolTarget={toolTarget} onProcessedStream={broadcast.attachVideo} />}
+      </StreamToolsRail>}
 
       {/* Overlay UI */}
       <div className="absolute inset-0 pointer-events-none">
@@ -259,8 +276,8 @@ export default function AffiliateGoLive() {
 
             {isLive && (
               <div className="flex shrink-0 items-center gap-2">
-                <Button type="button" variant="ghost" size="icon" aria-label="Mirror camera preview" title="Mirror camera preview (only you see it)"
-                  aria-pressed={cameraMirrored} onClick={() => setCameraMirrored(value => !value)}
+                <Button type="button" variant="ghost" size="icon" aria-label="Mirror broadcast" title="Mirror broadcast for everyone"
+                  aria-pressed={cameraMirrored} disabled={!broadcast.videoReady} onClick={() => setCameraMirrored(value => !value)}
                   className="text-amber-200 hover:bg-white/10 aria-pressed:bg-amber-300/20">
                   <FlipHorizontal className="size-4" aria-hidden="true" />
                 </Button>

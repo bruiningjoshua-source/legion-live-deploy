@@ -13,22 +13,22 @@ const CHAT_MODES = [
   { id: 'locked',      label: 'Locked',      icon: '🔒', desc: 'Chat is closed'       },
 ];
 
-export default function HostLiveControls({ stream, streamId, viewerCount = 0, onClose }) {
+export default function HostLiveControls({ stream, streamId, roomSettings, saveSetting, viewerCount = 0, onClose }) {
   const queryClient = useQueryClient();
   const [editTitle, setEditTitle] = useState(false);
   const [newTitle,  setNewTitle]  = useState(stream?.title || '');
-  const [chatMode,  setChatMode]  = useState(stream?.chat_mode || 'all');
+  const chatMode = roomSettings?.chat_mode || 'all';
   const [showPin,   setShowPin]   = useState(false);
   const [pinText,   setPinText]   = useState('');
 
   const updateMutation = useMutation({
-    mutationFn: updates => base44.entities.Stream.update(streamId, updates),
+    mutationFn: ({ title, action, value }) => action ? saveSetting(action, value) : base44.entities.Stream.update(streamId, { title }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['stream', streamId] });
       toast.success('Stream updated');
       setEditTitle(false);
     },
-    onError: () => toast.error('Update failed'),
+    onError: error => toast.error(error.message || 'Update failed'),
   });
 
   return (
@@ -46,7 +46,7 @@ export default function HostLiveControls({ stream, streamId, viewerCount = 0, on
         </div>
         <div className="flex items-center gap-4">
           <span className="text-xs" style={{ color: "rgba(255,255,255,0.40)", fontFamily: "DM Mono, monospace" }}>{viewerCount} watching</span>
-          <button onClick={onClose} className="ll-icon-btn !w-7 !h-7"><X className="w-3.5 h-3.5" /></button>
+          <button onClick={onClose} aria-label="Close stream controls" className="ll-icon-btn !w-7 !h-7"><X className="w-3.5 h-3.5" /></button>
         </div>
       </div>
       <div className="p-4 space-y-5">
@@ -79,7 +79,8 @@ export default function HostLiveControls({ stream, streamId, viewerCount = 0, on
           <span className="block text-[10px] uppercase tracking-wider font-semibold mb-2" style={{ color: "rgba(255,255,255,0.40)" }}>Chat Mode</span>
           <div className="flex gap-2 overflow-x-auto scrollbar-hide pb-1">
             {CHAT_MODES.map(mode => (
-              <button key={mode.id} onClick={() => { setChatMode(mode.id); updateMutation.mutate({ chat_mode: mode.id }); }} title={mode.desc}
+              <button key={mode.id} onClick={() => updateMutation.mutate({ action: 'chat_mode', value: mode.id })} title={mode.desc}
+                aria-pressed={chatMode === mode.id} disabled={updateMutation.isPending}
                 className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all"
                 style={{
                   background:   chatMode === mode.id ? 'rgba(245,166,35,0.18)' : 'rgba(255,255,255,0.04)',
@@ -107,17 +108,17 @@ export default function HostLiveControls({ stream, streamId, viewerCount = 0, on
                 className="flex-1 rounded-xl px-3 py-2 text-white text-sm outline-none"
                 style={{ background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)", caretColor: "#f5a623" }}
               />
-              <button onClick={() => { updateMutation.mutate({ pinned_message: pinText.trim() }); setShowPin(false); }} disabled={!pinText.trim()}
+              <button onClick={() => updateMutation.mutate({ action: 'pin', value: pinText.trim() }, { onSuccess: () => setShowPin(false) })} disabled={!pinText.trim() || updateMutation.isPending}
                 className="ll-btn ll-btn-primary !h-10 !px-5 text-sm">
                 Pin
               </button>
             </div>
           )}
-          {stream?.pinned_message && (
+          {roomSettings?.pinned_message && (
             <div className="flex items-start gap-2 p-2.5 rounded-xl" style={{ background: "rgba(245,166,35,0.10)", border: "1px solid rgba(245,166,35,0.22)" }}>
               <Pin className="w-3 h-3 text-amber-400 mt-0.5 shrink-0" />
-              <p className="text-xs flex-1" style={{ color: "rgba(245,166,35,0.90)" }}>{stream.pinned_message}</p>
-              <button onClick={() => updateMutation.mutate({ pinned_message: null })} className="text-xs shrink-0" style={{ color: "rgba(255,255,255,0.30)" }}>×</button>
+              <p className="text-xs flex-1" style={{ color: "rgba(245,166,35,0.90)" }}>{roomSettings.pinned_message}</p>
+              <button aria-label="Unpin message" onClick={() => updateMutation.mutate({ action: 'pin', value: '' })} disabled={updateMutation.isPending} className="text-xs shrink-0" style={{ color: "rgba(255,255,255,0.30)" }}>×</button>
             </div>
           )}
         </div>

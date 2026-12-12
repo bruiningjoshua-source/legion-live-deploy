@@ -74,6 +74,7 @@ export default function GoLive() {
   const videoRef = useRef(null);
   const handedOffPreview = useRef(null);
   const startingStream = useRef(null);
+  const previewScene = useRef(null);
   const navigate = useNavigate();
 
   const { data: user } = useQuery({
@@ -283,7 +284,7 @@ export default function GoLive() {
       await ZegoService.createLocalStream({ audioOnly: isAudioOnly, source });
       handedOffPreview.current = source;
       await ZegoService.startPublishing(stream.id);
-      const liveStream = await base44.entities.Stream.update(stream.id, { status: 'live' });
+      const liveStream = await base44.entities.Stream.update(stream.id, { status: 'live', started_at: new Date().toISOString() });
 
       // Set creator live
       await base44.entities.Creator.update(creatorId, { is_live: true, current_stream_id: stream.id });
@@ -312,6 +313,7 @@ export default function GoLive() {
     },
     onSuccess: (stream) => {
       startingStream.current = null;
+      ZegoService.previewScene = { streamId: stream.id, scene: previewScene.current };
       navigate(createPageUrl(`WatchStream?id=${stream.id}`));
     },
     onError: async (error) => {
@@ -432,15 +434,10 @@ export default function GoLive() {
                       <LegionAREngine
                         videoRef={videoRef}
                         toolTarget={toolTarget}
-                        isLive={!!goLiveMutation.data}
+                        mirrored
                         openPanel={activeTool === 'magic'}
                         onPanelClose={() => setActiveTool(null)}
-                        onProcessedStream={(stream) => {
-                          const track = stream?.getVideoTracks()[0];
-                          if (track && typeof ZegoService.replaceTrack === 'function') {
-                            ZegoService.replaceTrack(track).catch(err => console.warn('[LegionAR] replaceTrack:', err.message));
-                          }
-                        }}
+                        onSceneChange={scene => { previewScene.current = scene; }}
                       />
                     )}
                   </StreamToolsRail>

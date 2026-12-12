@@ -17,6 +17,8 @@ class ZegoStreamingService {
     this.roomId = null;
     this.userId = null;
     this.localStream = null;
+    this.cameraSource = null;
+    this.previewScene = null;
     this.localSource = null;
     this.localMicMuted = false;
     this.screenStream = null;
@@ -145,9 +147,9 @@ class ZegoStreamingService {
 
     // ── Publish quality ──
     this.engine.on('publishQualityUpdate', (streamID, stats) => {
-      this.stats.videoBitrate = Math.round((stats.video?.sendBitrate || 0) / 1000);
-      this.stats.audioBitrate = Math.round((stats.audio?.sendBitrate || 0) / 1000);
-      this.stats.fps = stats.video?.sendFPS || 0;
+      this.stats.videoBitrate = Math.round(stats.video?.videoBitrate ?? ((stats.video?.sendBitrate || 0) / 1000));
+      this.stats.audioBitrate = Math.round(stats.audio?.audioBitrate ?? ((stats.audio?.sendBitrate || 0) / 1000));
+      this.stats.fps = stats.video?.videoFPS || stats.video?.sendFPS || 0;
       this.stats.rtt = stats.video?.rtt || 0;
       this._computeNetworkQuality();
       this._notifyQualityChange();
@@ -155,7 +157,9 @@ class ZegoStreamingService {
 
     // ── Play quality ──
     this.engine.on('playQualityUpdate', (streamID, stats) => {
+      if (this.isPublishing || streamID !== this.roomId && !this.roomId?.startsWith('mktplace_')) return;
       this.stats.latency = stats.peerToPeerDelay || stats.delay || 0;
+      this.stats.videoBitrate = Math.round(stats.video?.videoBitrate || 0);
       this.stats.packetLoss = stats.video?.videoPacketsLostRate || 0;
       this._computeNetworkQuality();
       this._notifyQualityChange();
@@ -212,6 +216,21 @@ class ZegoStreamingService {
     return result;
   }
 
+  renewRoomToken(roomId, token) {
+    if (!token || this.roomId !== roomId || !this.engine?.renewToken(token, roomId)) return false;
+    this._lastToken = token;
+    this._tokenIssuedAt = Date.now();
+    return true;
+  }
+
+  releaseLocalStream(stream) {
+    if (!stream || this.localStream !== stream) return;
+    try { this.engine?.destroyStream(stream); } finally {
+      stream.getTracks().forEach(track => track.stop());
+      this.localStream = null;
+    }
+  }
+
   async logoutRoom() {
     if (!this.engine || !this.roomId) return;
     try {
@@ -251,6 +270,8 @@ class ZegoStreamingService {
       ? { custom: { source: config.source, bitrate: cameraConfig.bitrate } }
       : { camera: cameraConfig });
     this.localMicMuted = false;
+    this.cameraSource?.getTracks().forEach(track => track.stop());
+    this.cameraSource = null;
     if (!this.localStream.getAudioTracks().some(track => track.readyState === 'live')) {
       throw new Error('No microphone audio was captured. Check your microphone and try again.');
     }
@@ -697,7 +718,10 @@ class ZegoStreamingService {
       }
     }
 
+    this.cameraSource?.getTracks().forEach(track => track.stop());
+    this.cameraSource = null;
     this.localStream = null;
+    this.previewScene = null;
     this.localSource = null;
     this.localMicMuted = false;
     this.screenStream = null;
@@ -740,34 +764,21 @@ class ZegoStreamingService {
   getRoomId() { return this.roomId; }
   getUserId() { return this.userId; }
 
+  getCameraSource() {
+    const track = this.localStream?.getVideoTracks()[0];
+    if (!this.cameraSource && track?.readyState === 'live') {
+      this.cameraSource = new MediaStream([track.clone()]);
+    }
+    return this.cameraSource;
+  }
+
   // ─── TRACK REPLACEMENT (AR/MoCap pipeline) ─────────────────────
 
   async replaceTrack(newVideoTrack) {
-    if (!this.engine || !this.localStream || !this.isPublishing) {
-      console.warn('[Zego] replaceTrack: not publishing, skipping');
-      return false;
-    }
-    try {
-      // Get existing video track from localStream
-      const oldTracks = this.localStream.getVideoTracks();
-      // Remove old video track and add new one
-      oldTracks.forEach(t => {
-        this.localStream.removeTrack(t);
-        t.stop();
-      });
-      this.localStream.addTrack(newVideoTrack);
-
-      // Re-publish with updated stream
-      const sid = this.publishStreamId || this.roomId || '';
-      this.engine.stopPublishingStream(sid);
-      await this.engine.startPublishingStream(sid, this.localStream);
-
-      console.log('[Zego] Track replaced successfully');
-      return true;
-    } catch (e) {
-      console.error('[Zego] replaceTrack error:', e.message);
-      return false;
-    }
+    if (!this.engine || !this.localStream || !this.isPublishing || !newVideoTrack) return false;
+    const result = await this.engine.replaceTrack(this.localStream, newVideoTrack);
+    if (result?.errorCode) throw new Error('The streaming service could not replace the video track.');
+    return true;
   }
 }
 
