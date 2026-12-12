@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { createHash, randomBytes, createCipheriv, randomInt } from 'node:crypto';
+import { getRoom, liveChatRestriction, liveRoomTools, liveYoutubeRelay, privateReplay, liveSupportInbox } from '../lib/live-room-tools.mjs';
 
 // ── Admin allowlist — only these emails can ever be admin ────────────────────
 const ADMIN_ALLOWLIST = new Set([
@@ -165,6 +166,13 @@ function mapIgdbGame(g) {
 }
 
 const handlers = {
+  liveRoomTools,
+  liveYoutubeRelay,
+  privateReplay,
+  async liveSupportInbox(context) {
+    if (!isAllowedAdmin(context.user?.email)) return json(403, { error: 'Staff access required.' });
+    return liveSupportInbox(context);
+  },
   /** Called by the STREAMER'S CLIENT once Zego confirms a remote stream (i.e.
    *  OBS is actually publishing) — flips the lounge to live. Also the target
    *  for a future ZegoCloud "stream created" server callback (configured in
@@ -987,7 +995,7 @@ const handlers = {
   },
 
   // ─── Go Live: ZegoCloud streaming token ──────────────────────────────────
-  async generateZegoToken({ supabase, user, params }) {
+  async generateZegoToken({ supabase, admin, user, params }) {
     if (!user) return json(401, { error: 'Unauthorized' });
     if (!user?.email) return json(401, { error: 'Authentication required' });
 
@@ -999,6 +1007,11 @@ const handlers = {
     const sanitizedRoomId = String(roomId).replace(/[^a-zA-Z0-9_-]/g, '').substring(0, 128);
     const sanitizedUserId = String(userId).replace(/[^a-zA-Z0-9_]/g, '').substring(0, 64);
     const sanitizedRole = ['host', 'audience', 'cohost'].includes(role) ? role : 'audience';
+    if (!sanitizedRoomId || !sanitizedUserId) {
+      return json(400, { error: 'Invalid roomId or userId after sanitization' });
+    }
+    const marketplace = sanitizedRoomId.startsWith('mktplace_');
+    const streamId = marketplace ? sanitizedRoomId.slice('mktplace_'.length) : sanitizedRoomId;
 
     // PPV GATE: the roomId is the stream id. If that stream is gated behind a
     // ppv_event, only ticket holders (plus the host and admins) get a token.
@@ -1006,7 +1019,7 @@ const handlers = {
     // a client-side paywall alone could be bypassed.
     try {
       const { data: allowed, error: gateErr } = await supabase.rpc('has_ppv_access', {
-        p_stream_id: sanitizedRoomId,
+        p_stream_id: streamId,
         p_email: user.email,
       });
       if (!gateErr && allowed === false) {
@@ -1022,8 +1035,22 @@ const handlers = {
       console.warn('[ppv] access check failed:', e?.message);
     }
 
-    if (!sanitizedRoomId || !sanitizedUserId) {
-      return json(400, { error: 'Invalid roomId or userId after sanitization' });
+    let publishStreamId = null;
+    if (sanitizedRole === 'host') {
+      const room = await getRoom(admin, streamId, marketplace);
+      const owner = room?.creator_email || room?.creators?.user_email;
+      if (!room || room.status === 'ended' || owner?.toLowerCase() !== user.email.toLowerCase()) {
+        return json(403, { error: 'Only the owner can publish the host broadcast' });
+      }
+      publishStreamId = streamId;
+    } else if (sanitizedRole === 'cohost') {
+      const room = !marketplace && await getRoom(admin, streamId);
+      if (room?.status !== 'live') return json(403, { error: 'Only seated guests can publish in this room' });
+      const { data: seats, error } = await admin.from('stream_panel_seats').select('occupant_email').eq('stream_id', streamId);
+      if (error || !seats?.some(seat => seat.occupant_email?.toLowerCase() === user.email.toLowerCase())) {
+        return json(403, { error: 'Only seated guests can publish in this room' });
+      }
+      publishStreamId = `${streamId}_${`guest_${user.email.toLowerCase().replace(/[^a-z0-9]/g, '_')}`.slice(0, 60)}`;
     }
 
     const appId = process.env.ZEGOCLOUD_APP_ID;
@@ -1032,11 +1059,11 @@ const handlers = {
       return json(500, { error: 'Streaming service not configured' });
     }
 
-    const canPublish = sanitizedRole === 'host' || sanitizedRole === 'cohost';
+    const canPublish = !!publishStreamId;
     const payload = JSON.stringify({
       room_id: sanitizedRoomId,
       privilege: { 1: 1, 2: canPublish ? 1 : 0 },
-      stream_id_list: null,
+      stream_id_list: canPublish ? [publishStreamId] : null,
     });
     const ttlSeconds = canPublish ? 7200 : 3600;
     const token = generateZegoToken04(parseInt(appId, 10), sanitizedUserId, serverSecret, ttlSeconds, payload);
@@ -1047,6 +1074,7 @@ const handlers = {
       userId: sanitizedUserId,
       roomId: sanitizedRoomId,
       role: sanitizedRole,
+      publishStreamId,
       expiresIn: ttlSeconds,
       serverUrl: process.env.ZEGOCLOUD_SERVER_URL || '',
     };
@@ -1112,6 +1140,10 @@ const handlers = {
   async aiModerateContent({ supabase, admin, user, params }) {
     if (!user) return json(401, { error: 'Unauthorized' });
     const { content_type, content, stream_id, user_email, user_name } = params || {};
+    if (content_type === 'chat_message' && stream_id) {
+      const restriction = await liveChatRestriction({ admin, user, streamId: stream_id });
+      if (restriction) return { approved: false, action: 'chat_mode', reason: restriction };
+    }
 
     // Check active bans first
     try {
@@ -2634,6 +2666,8 @@ const RATE_LIMITS = {
   streamModerate:           [60, 60],
   streamPanelSeat:          [60, 60],
   generateZegoToken:        [30, 60],
+  liveYoutubeRelay:         [8, 60],
+  privateReplay:            [700, 60],
   // AI (cost-sensitive)
   legionCompanionChat:      [20, 60],
   aiModerateContent:        [40, 60],

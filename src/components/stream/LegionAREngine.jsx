@@ -17,10 +17,8 @@ import { BackgroundSegmenter } from '@/lib/backgroundSegmentation';
 import { FaceMaskEngine, FACE_MASKS } from '@/lib/faceMaskEngine';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Sparkles, Layers, Hand } from 'lucide-react';
-import { createWebGLPipeline } from './shaders/FilterShaders';
 import EffectBudget from '@/components/engine/EffectBudget';
 import AdaptiveQuality from '@/components/engine/AdaptiveQuality';
-import Disposer from '@/components/engine/ResourceDisposer';
 import ARBridge from '@/components/ar/ARTrackingBridge';
 import EffectStack from '@/components/ar/EffectStack';
 import { updateParticleSystem } from '@/components/ar/AdvancedParticle';
@@ -313,10 +311,10 @@ class Particle {
 }
 
 // ── MAIN ENGINE COMPONENT ─────────────────────────────────────────────────
-export default function LegionAREngine({ videoRef, onProcessedStream, isLive = false, openPanel, onPanelClose, initialTab, toolTarget, mirrorPreview = false }) {
-  const [activeFilter, setActiveFilter] = useState(FILTERS[0]);
-  const [activeOverlay, setActiveOverlay] = useState(AR_OVERLAYS[0]);
-  const [activeBg, setActiveBg] = useState(BG_EFFECTS[0]);
+export default function LegionAREngine({ videoRef, broadcastStream, getCameraSource, screenStream, onProcessedStream, openPanel, onPanelClose, initialTab, toolTarget, mirrored = false, brightness = 1, zoom = 1, initialScene, onSceneChange }) {
+  const [activeFilter, setActiveFilter] = useState(initialScene?.filter || FILTERS[0]);
+  const [activeOverlay, setActiveOverlay] = useState(initialScene?.overlay || AR_OVERLAYS[0]);
+  const [activeBg, setActiveBg] = useState(initialScene?.background || BG_EFFECTS[0]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [category, setCategory] = useState('all');
   const [showPanel, setShowPanel] = useState(false);
@@ -326,13 +324,15 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
   useEffect(() => {
     if (openPanel) { setShowPanel(true); setShowAdvancedPanel(false); }
   }, [openPanel]);
-  const [activeTab, setActiveTab] = useState(initialTab || 'filters');
+  const [activeTab, setActiveTab] = useState('filters');
   // If the caller opens the panel wanting a specific tab (e.g. Beauty from the
   // room-tools menu vs. Magic), jump to it each time the panel opens.
   useEffect(() => {
-    if (openPanel && initialTab) setActiveTab(initialTab);
+    if (!openPanel || !initialTab) return;
+    setActiveTab(initialTab === 'beauty' ? 'filters' : initialTab);
+    if (initialTab === 'beauty' || initialTab === 'filters') setCategory(initialTab === 'beauty' ? 'beauty' : 'all');
   }, [openPanel, initialTab]);
-  const [intensity, setIntensity] = useState(100);
+  const [intensity, setIntensity] = useState(initialScene?.intensity ?? 100);
   const [fps, setFps] = useState(0);
   const [handTrackingEnabled, setHandTrackingEnabled] = useState(false);
   const [faceTrackingEnabled, setFaceTrackingEnabled] = useState(false);
@@ -341,16 +341,27 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
   const advancedParticlesRef = useRef({}); // { type: Particle[] }
 
   const canvasRef = useRef(null);
-  const glPipelineRef = useRef(null);
-  const outputCanvasRef = useRef(null);
+  const sourceVideoRef = useRef(null);
+  const sceneRef = useRef(null);
+  const unfilteredRef = useRef(null);
+  const outputRef = useRef(null);
+  const onOutputRef = useRef(onProcessedStream);
+  const lastFrameRef = useRef(0);
   const animFrameRef = useRef(null);
+  const frameTimerRef = useRef(null);
   const particlesRef = useRef([]);
   const fpsCounterRef = useRef({ frames: 0, last: Date.now() });
   const segmenterRef = useRef(null);
   const segFrameRef = useRef(0);
   const segCanvasRef = useRef(null);
-  const [customBgUrl, setCustomBgUrl] = useState(null);
-  const [activeMask, setActiveMask] = useState(FACE_MASKS[0]);
+  const [customBg, setCustomBg] = useState(initialScene?.image || null);
+  const [draftBg, setDraftBg] = useState(initialScene?.background || BG_EFFECTS[0]);
+  const [backgroundStatus, setBackgroundStatus] = useState(initialScene?.background?.id !== 'none' && initialScene?.background ? 'Preparing background…' : '');
+  const [broadcastError, setBroadcastError] = useState('');
+  const bgRequestRef = useRef(0);
+  const bgFailureRef = useRef(false);
+  const bgAppliedRef = useRef(false);
+  const [activeMask, setActiveMask] = useState(initialScene?.mask || FACE_MASKS[0]);
   const maskEngineRef = useRef(null);
   const maskFrameRef = useRef(0);
 
@@ -360,6 +371,10 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
     { id: 'grade', label: 'Grade' },
     { id: 'creative', label: 'Creative' },
   ], []);
+
+  useEffect(() => {
+    onSceneChange?.({ filter: activeFilter, overlay: activeOverlay, background: activeBg, image: customBg, mask: activeMask, intensity });
+  }, [onSceneChange, activeFilter, activeOverlay, activeBg, customBg, activeMask, intensity]);
 
   const filteredFilters = useMemo(() =>
     category === 'all' ? FILTERS : FILTERS.filter(f => f.category === category || f.id === 'none'),
@@ -371,25 +386,27 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
     bg.id.startsWith('blur') || bg.id.startsWith('gradient') || bg.id === 'custom_image';
 
   const bgToSegConfig = useCallback((bg) => {
-    if (bg.id.startsWith('blur')) return { type: 'blur' };
+    if (bg.id.startsWith('blur')) return { type: 'blur', radius: bg.id === 'blur_strong' ? 24 : 10 };
     if (bg.id === 'gradient_purple') return { type: 'gradient', from: '#1e1b4b', to: '#4c1d95' };
     if (bg.id === 'gradient_gold') return { type: 'gradient', from: '#451a03', to: '#78350f' };
     if (bg.id === 'gradient_dark') return { type: 'color', color: '#000000' };
-    if (bg.id === 'custom_image') return { type: 'image' };
+    if (bg.id === 'custom_image') return { type: 'image', image: customBg };
     return { type: 'none' };
-  }, []);
+  }, [customBg]);
 
   // Lazy-init the segmenter the first time a segmentation background is chosen.
   useEffect(() => {
     if (!bgNeedsSegmentation(activeBg)) return;
     if (!segmenterRef.current) {
       const seg = new BackgroundSegmenter();
-      seg.init().then(() => { segmenterRef.current = seg; }).catch(e => console.warn('[AR] seg init failed', e?.message));
+      segmenterRef.current = seg;
+      seg.init().catch(() => {
+        if (segmenterRef.current !== seg) return;
+        bgFailureRef.current = true;
+        setBackgroundStatus('Background processing could not start. Try applying it again.');
+      });
     }
-    if (segmenterRef.current && activeBg.id === 'custom_image') {
-      segmenterRef.current.setImageBackground(customBgUrl);
-    }
-  }, [activeBg, customBgUrl]);
+  }, [activeBg]);
 
   // Lazy-init the face-mask engine the first time a mask is chosen.
   useEffect(() => {
@@ -402,101 +419,70 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
 
   // Apply filter to canvas
   const applyFilterToCanvas = useCallback((filter, ctx, canvas) => {
-    if (!filter.apply && !filter.css) return;
-
-    if (filter.css) {
-      canvas.style.filter = filter.css;
-    } else {
-      canvas.style.filter = '';
-    }
-
-    if (filter.apply && filter.id !== 'none') {
+    if (filter.apply && filter.id !== 'none' && intensity > 0) {
       try {
+        const original = intensity < 100 ? unfilteredRef.current ??= document.createElement('canvas') : null;
+        if (original) {
+          original.width = canvas.width;
+          original.height = canvas.height;
+          original.getContext('2d').drawImage(canvas, 0, 0);
+        }
         const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const processed = filter.apply(ctx, canvas, imageData);
         if (processed) ctx.putImageData(processed, 0, 0);
+        if (original) {
+          ctx.save();
+          ctx.globalAlpha = 1 - intensity / 100;
+          ctx.drawImage(original, 0, 0);
+          ctx.restore();
+        }
       } catch (e) {
         // Cross-origin or security error — fall back to CSS only
       }
     }
-  }, []);
-
-  // Draw background effect
-  const drawBackground = useCallback((ctx, canvas, bg) => {
-    if (bg.id === 'none') return;
-
-    const { width: W, height: H } = canvas;
-
-    if (bg.id === 'gradient_purple') {
-      const grad = ctx.createLinearGradient(0, 0, W, H);
-      grad.addColorStop(0, '#1e1b4b');
-      grad.addColorStop(1, '#4c1d95');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, W, H);
-    }
-    if (bg.id === 'gradient_gold') {
-      const grad = ctx.createLinearGradient(0, 0, W, H);
-      grad.addColorStop(0, '#451a03');
-      grad.addColorStop(1, '#78350f');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, W, H);
-    }
-    if (bg.id === 'gradient_dark') {
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(0, 0, W, H);
-    }
-  }, []);
+  }, [intensity]);
 
   // Main processing loop
-  const processFrame = useCallback(() => {
-    const video = videoRef?.current;
+  const processFrame = useCallback((time) => {
+    if (broadcastStream && document.hidden) frameTimerRef.current = setTimeout(() => processFrame(performance.now()), 33);
+    else animFrameRef.current = requestAnimationFrame(processFrame);
+    const video = broadcastStream ? sourceVideoRef.current : videoRef?.current;
     const canvas = canvasRef.current;
-    if (!video || !canvas || video.readyState < 2) {
-      animFrameRef.current = requestAnimationFrame(processFrame);
-      return;
+    if (!video || !canvas || video.readyState < 2 || time - lastFrameRef.current < 31) return;
+    lastFrameRef.current = time;
+    const scene = sceneRef.current ??= document.createElement('canvas');
+    const W = video.videoWidth;
+    const H = video.videoHeight;
+    if (!W || !H) return;
+    if (scene.width !== W) scene.width = W;
+    if (scene.height !== H) scene.height = H;
+    if (!outputRef.current) {
+      if (canvas.width !== W) canvas.width = W;
+      if (canvas.height !== H) canvas.height = H;
     }
+    const ctx = scene.getContext('2d', { willReadFrequently: true });
 
-    const W = canvas.width  = video.videoWidth  || 720;
-    const H = canvas.height = video.videoHeight || 1280;
-
-    // Try GPU-accelerated WebGL pipeline first
-    if (!glPipelineRef.current) {
-      glPipelineRef.current = createWebGLPipeline(canvas);
-      if (glPipelineRef.current) Disposer.register('ar-engine', 'custom', glPipelineRef.current);
-    }
-    
-    if (glPipelineRef.current && activeFilter.id !== 'none') {
-      glPipelineRef.current.render(video, activeFilter.id, W, H);
+    if (screenStream) {
+      ctx.drawImage(video, 0, 0, W, H);
     } else {
-      // Fallback to CPU canvas
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-
-      // Real background replacement via person segmentation.
       const seg = segmenterRef.current;
-      const wantsSeg = bgNeedsSegmentation(activeBg) && seg && seg.ready;
-      if (bgNeedsSegmentation(activeBg) && seg) {
-        // Throttle segmentation to every 2nd frame to keep mobile usable.
-        segFrameRef.current = (segFrameRef.current + 1) % 2;
-        if (segFrameRef.current === 0) seg.send(video);
+      const wantsSeg = bgNeedsSegmentation(activeBg);
+      if (wantsSeg && seg && !bgFailureRef.current) {
+        segFrameRef.current = (segFrameRef.current + 1) % 3;
+        if (segFrameRef.current === 0) seg.send(video).catch(() => {
+          if (segmenterRef.current !== seg) return;
+          bgFailureRef.current = true;
+          setBackgroundStatus('Could not process the background. Try applying it again.');
+        });
       }
-
-      let composited = false;
-      if (wantsSeg) {
-        composited = seg.composite(ctx, canvas, video, bgToSegConfig(activeBg));
-      }
-
+      const composited = wantsSeg && !bgFailureRef.current && seg?.composite(ctx, scene, video, bgToSegConfig(activeBg));
       if (!composited) {
-        // No segmentation (or not ready yet) — draw the raw mirrored video.
-        ctx.save();
-        ctx.scale(-1, 1);
-        ctx.drawImage(video, -W, 0, W, H);
-        ctx.restore();
+        ctx.drawImage(video, 0, 0, W, H);
+      } else if (!bgAppliedRef.current) {
+        bgAppliedRef.current = true;
+        setBackgroundStatus(current => current === 'Preparing background…' ? 'Background applied' : current);
       }
-
-      canvas.style.filter = activeFilter.css || '';
-
-      // Apply color grade filter
-      applyFilterToCanvas(activeFilter, ctx, canvas);
+      applyFilterToCanvas(activeFilter, ctx, scene);
 
       // Face-tracked masks (crown, ears, glasses, etc.)
       const maskEng = maskEngineRef.current;
@@ -505,21 +491,13 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
         maskFrameRef.current = (maskFrameRef.current + 1) % 2;
         if (maskFrameRef.current === 0) maskEng.send(video);
         if (maskEng.ready) {
-          const mctx = canvas.getContext('2d', { willReadFrequently: true });
-          maskEng.draw(mctx, canvas, activeMask.id);
+          maskEng.draw(ctx, scene, activeMask.id);
         }
       }
     }
 
-    // Send processed stream to Zego
-    if (!canvas._streamCaptured && onProcessedStream) {
-      try { const s = canvas.captureStream(30); onProcessedStream(s); canvas._streamCaptured = true; }
-      catch(e){ console.warn('[LegionAR] captureStream:', e.message); }
-    }
-
     // Draw particles (need 2d context for particles overlay)
-    if (activeOverlay.id !== 'none' && activeOverlay.type === 'particle') {
-      const particleCtx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!screenStream && activeOverlay.id !== 'none' && activeOverlay.type === 'particle') {
       const maxParticles = AdaptiveQuality.getConfig().maxParticles || 80;
       // Spawn new particles
       if (Math.random() < 0.3) {
@@ -531,25 +509,35 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
       particlesRef.current = particlesRef.current.filter(p => p.life > 0);
       particlesRef.current.forEach(p => {
         p.update();
-        p.draw(particleCtx);
+        p.draw(ctx);
       });
+    }
+    if (!screenStream && activeOverlay.id === 'halo') {
+      ctx.save();
+      ctx.strokeStyle = '#ffe29a';
+      ctx.lineWidth = Math.max(2, W * 0.008);
+      ctx.shadowColor = '#fbbf24';
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.ellipse(W / 2, H * 0.18, W * 0.15, H * 0.018, -0.1, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
     }
 
     // ── Advanced AR: tracking + gesture effects + effect stack ──
-    if (handTrackingEnabled || faceTrackingEnabled) {
+    if (!screenStream && (handTrackingEnabled || faceTrackingEnabled)) {
       ARBridge.processFrame(video);
     }
 
     // Apply stacked advanced effects
     const stackLayers = EffectStack.getLayers();
     const stackParticles = EffectStack.getActiveParticles();
-    if (stackLayers.length > 0 || stackParticles.length > 0) {
-      const ctx2 = canvas.getContext('2d', { willReadFrequently: true });
+    if (!screenStream && (stackLayers.length > 0 || stackParticles.length > 0)) {
       const time = performance.now();
       const handPos = ARBridge.getHandPosition();
       
       // Apply filter stack
-      EffectStack.applyToCanvas(ctx2, W, H, time, handPos);
+      EffectStack.applyToCanvas(ctx, W, H, time, handPos);
       
       // Advanced particle effects
       for (const pe of stackParticles) {
@@ -557,11 +545,43 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
         advancedParticlesRef.current[pe.type] = updateParticleSystem(
           advancedParticlesRef.current[pe.type], pe.type, W, H, 80
         );
-        advancedParticlesRef.current[pe.type].forEach(p => p.draw(ctx2));
+        advancedParticlesRef.current[pe.type].forEach(p => p.draw(ctx));
       }
     }
 
-    // FPS counter
+    const output = canvas.getContext('2d');
+    const scale = Math.min(canvas.width / W, canvas.height / H) * (screenStream ? 1 : zoom);
+    output.fillStyle = '#0c0b0a';
+    output.fillRect(0, 0, canvas.width, canvas.height);
+    output.save();
+    output.translate(canvas.width / 2, canvas.height / 2);
+    if (mirrored && !screenStream) output.scale(-1, 1);
+    const drawScene = () => output.drawImage(scene, -W * scale / 2, -H * scale / 2, W * scale, H * scale);
+    if (!screenStream) output.filter = `brightness(${brightness})`;
+    drawScene();
+    if (!screenStream && activeFilter.css && intensity > 0) {
+      output.globalAlpha = intensity / 100;
+      output.filter = `${activeFilter.css} brightness(${brightness})`;
+      drawScene();
+    }
+    output.restore();
+
+    if (broadcastStream && !outputRef.current && onOutputRef.current) {
+      try {
+        const captured = canvas.captureStream(30);
+        outputRef.current = captured;
+        Promise.resolve(onOutputRef.current(captured)).then(attached => {
+          if (attached === false) throw new Error('Track not attached');
+        }).catch(() => {
+          if (outputRef.current === captured) setBroadcastError('Video effects could not be sent. The original broadcast is unchanged.');
+          captured.getTracks().forEach(track => track.stop());
+        });
+      } catch {
+        outputRef.current = new MediaStream();
+        setBroadcastError('This browser cannot send live video effects.');
+      }
+    }
+
     fpsCounterRef.current.frames++;
     const now = Date.now();
     if (now - fpsCounterRef.current.last > 1000) {
@@ -569,8 +589,26 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
       fpsCounterRef.current = { frames: 0, last: now };
     }
 
-    animFrameRef.current = requestAnimationFrame(processFrame);
-  }, [videoRef, activeFilter, activeOverlay, activeBg, activeMask, applyFilterToCanvas, drawBackground, handTrackingEnabled, faceTrackingEnabled]);
+  }, [videoRef, broadcastStream, screenStream, activeFilter, activeOverlay, activeBg, activeMask, applyFilterToCanvas, bgToSegConfig, handTrackingEnabled, faceTrackingEnabled, mirrored, brightness, zoom, intensity]);
+
+  useEffect(() => { onOutputRef.current = onProcessedStream; }, [onProcessedStream]);
+
+  useEffect(() => {
+    const video = sourceVideoRef.current;
+    if (!video || !broadcastStream) return;
+    video.srcObject = screenStream || getCameraSource?.() || broadcastStream;
+    video.play().catch(() => {});
+    return () => { video.srcObject = null; };
+  }, [broadcastStream, getCameraSource, screenStream]);
+
+  useEffect(() => () => {
+    outputRef.current?.getTracks().forEach(track => track.stop());
+    outputRef.current = null;
+    segmenterRef.current?.dispose();
+    segmenterRef.current = null;
+    bgRequestRef.current++;
+    EffectBudget.clear();
+  }, []);
 
   // Track whether advanced effects are active
   useEffect(() => {
@@ -581,7 +619,7 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
   }, []);
 
   // Start/stop processing loop
-  const hasAnyEffect = activeFilter.id !== 'none' || activeOverlay.id !== 'none' || activeBg.id !== 'none' || activeMask.id !== 'none' || advancedActive || handTrackingEnabled || faceTrackingEnabled;
+  const hasAnyEffect = !!broadcastStream || activeFilter.id !== 'none' || activeOverlay.id !== 'none' || activeBg.id !== 'none' || activeMask.id !== 'none' || advancedActive || handTrackingEnabled || faceTrackingEnabled;
   
   useEffect(() => {
     if (!hasAnyEffect) {
@@ -591,43 +629,77 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
     }
 
     setIsProcessing(true);
-    animFrameRef.current = requestAnimationFrame(processFrame);
+    const restart = () => {
+      cancelAnimationFrame(animFrameRef.current);
+      clearTimeout(frameTimerRef.current);
+      if (broadcastStream && document.hidden) frameTimerRef.current = setTimeout(() => processFrame(performance.now()), 33);
+      else animFrameRef.current = requestAnimationFrame(processFrame);
+    };
+    restart();
+    document.addEventListener('visibilitychange', restart);
 
     return () => {
       cancelAnimationFrame(animFrameRef.current);
-      Disposer.disposeScope('ar-engine');
-      glPipelineRef.current?.destroy();
-      glPipelineRef.current = null;
-      EffectBudget.clear();
-      if (canvasRef.current) canvasRef.current._streamCaptured = false;
+      clearTimeout(frameTimerRef.current);
+      document.removeEventListener('visibilitychange', restart);
     };
-  }, [processFrame, hasAnyEffect]);
+  }, [processFrame, hasAnyEffect, broadcastStream]);
 
   // Cleanup tracking on unmount
   useEffect(() => {
     return () => { ARBridge.destroy(); EffectStack.clearAll(); };
   }, []);
 
+  const applyBackground = async () => {
+    const request = ++bgRequestRef.current;
+    let image = null;
+    if (draftBg.id === 'custom_image') {
+      if (!draftBg.file) return;
+      const url = URL.createObjectURL(draftBg.file);
+      try {
+        image = new Image();
+        image.src = url;
+        await image.decode();
+      } catch {
+        if (request === bgRequestRef.current) setBackgroundStatus('Could not open that image. Choose a PNG, JPEG, or WebP.');
+        return;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    if (request !== bgRequestRef.current) return;
+    if (bgFailureRef.current) {
+      segmenterRef.current?.dispose();
+      segmenterRef.current = null;
+    }
+    bgFailureRef.current = false;
+    bgAppliedRef.current = false;
+    setCustomBg(image);
+    setActiveBg({ ...draftBg });
+    setBackgroundStatus(draftBg.id === 'none' ? 'Original background restored' : 'Preparing background…');
+  };
+
   return (
     <>
-      {/* Processing canvas — overlaid on video */}
-      {isProcessing && (
+      {broadcastStream && <video ref={sourceVideoRef} muted playsInline aria-hidden="true" className="pointer-events-none absolute size-px opacity-0" />}
+      {broadcastError && <p role="alert" className="absolute left-3 top-1/3 z-10 rounded-lg bg-stone-900 p-2 text-sm text-amber-200">{broadcastError}</p>}
+      {isProcessing && !broadcastError && (
         <canvas
           ref={canvasRef}
-          className={`absolute inset-0 w-full h-full object-contain${mirrorPreview ? ' -scale-x-100' : ''}`}
+          className="absolute inset-0 h-full w-full object-contain"
           style={{ zIndex: 2, pointerEvents: 'none' }}
         />
       )}
 
       {toolTarget && createPortal(<div role="group" aria-label="Video tools" className="grid gap-0.5">
         <StreamToolButton icon={Sparkles} aria-expanded={showPanel}
-          onClick={() => { setShowPanel(v => !v); setShowAdvancedPanel(false); }}
+          onClick={() => { if (showPanel) onPanelClose?.(); setShowPanel(v => !v); setShowAdvancedPanel(false); }}
         >
           Effects
           {isProcessing && <span aria-label="Effects active" className="ml-auto size-1.5 rounded-full bg-amber-300" />}
         </StreamToolButton>
         <StreamToolButton icon={Layers} aria-expanded={showAdvancedPanel}
-          onClick={() => { setShowAdvancedPanel(v => !v); setShowPanel(false); }}
+          onClick={() => { setShowAdvancedPanel(v => !v); setShowPanel(false); onPanelClose?.(); }}
         >
           Studio
           {advancedActive && <span aria-label="Studio effects active" className="ml-auto size-1.5 rounded-full bg-amber-300" />}
@@ -663,7 +735,7 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
             initial={{ opacity: 0, x: -20 }}
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: -20 }}
-            className="absolute left-0 top-0 bottom-0 z-30 w-72 bg-black/80 backdrop-blur-xl border-r border-white/10 flex flex-col overflow-hidden"
+            className="absolute left-0 top-0 bottom-0 z-40 w-72 max-w-full bg-black/80 backdrop-blur-xl border-r border-white/10 flex flex-col overflow-hidden"
           >
             {/* Panel header */}
             <div className="flex items-center justify-between px-4 py-3 border-b border-white/10">
@@ -675,7 +747,7 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
                 {isProcessing && (
                   <span className="text-amber-400 text-[10px] font-mono">{fps}fps</span>
                 )}
-                <button onClick={() => { setShowPanel(false); onPanelClose?.(); }}
+                <button aria-label="Close video effects" onClick={() => { setShowPanel(false); onPanelClose?.(); }}
                   className="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center text-white/50">
                   ✕
                 </button>
@@ -754,7 +826,7 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
                         <span className="text-white/40 text-xs">Intensity</span>
                         <span className="text-amber-400 text-xs font-mono">{intensity}%</span>
                       </div>
-                      <input type="range" min={0} max={100} value={intensity}
+                      <input type="range" aria-label="Filter intensity" min={0} max={100} value={intensity}
                         onChange={e => setIntensity(Number(e.target.value))}
                         className="w-full accent-amber-500" />
                     </div>
@@ -808,25 +880,16 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
               {/* BACKGROUND TAB */}
               {activeTab === 'background' && (
                 <>
-                  <p className="text-white/20 text-xs">Studio background effects applied to your stream</p>
+                  <p className="text-white/60 text-xs">Choose a background, then apply it behind you on camera.</p>
                   <div className="grid grid-cols-2 gap-2">
                     {BG_EFFECTS.map(bg => (
                       <button key={bg.id}
                         onClick={() => {
-                          if (bg.id === 'custom_image') {
-                            const input = document.createElement('input');
-                            input.type = 'file'; input.accept = 'image/*';
-                            input.onchange = (e) => {
-                              const file = e.target.files?.[0];
-                              if (file) { setCustomBgUrl(URL.createObjectURL(file)); setActiveBg(bg); }
-                            };
-                            input.click();
-                          } else {
-                            setActiveBg(bg);
-                          }
+                          setDraftBg(bg);
                         }}
+                        aria-pressed={draftBg.id === bg.id}
                         className={`py-3 rounded-xl flex flex-col items-center gap-1.5 border transition-all ${
-                          activeBg.id === bg.id
+                          draftBg.id === bg.id
                             ? 'border-amber-400 bg-amber-500/20'
                             : 'border-white/10 bg-white/[0.03]'
                         }`}>
@@ -835,6 +898,24 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
                       </button>
                     ))}
                   </div>
+                  {draftBg.id === 'custom_image' && (
+                    <input aria-label="Background image" type="file" accept="image/png,image/jpeg,image/webp"
+                      className="block w-full text-xs text-white/70" onChange={event => {
+                        const file = event.target.files?.[0];
+                        if (!file) return;
+                        if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024) {
+                          setBackgroundStatus('Choose a PNG, JPEG, or WebP under 10 MB.');
+                          return;
+                        }
+                        setDraftBg(current => ({ ...current, file }));
+                        setBackgroundStatus('');
+                      }} />
+                  )}
+                  <button type="button" onClick={applyBackground} disabled={draftBg.id === 'custom_image' && !draftBg.file}
+                    className="w-full rounded-lg bg-amber-300 px-3 py-2 text-sm font-semibold text-stone-950 disabled:opacity-50">
+                    Apply background
+                  </button>
+                  <p role="status" className="text-xs text-white/70">{backgroundStatus}</p>
                 </>
               )}
             </div>
@@ -847,6 +928,10 @@ export default function LegionAREngine({ videoRef, onProcessedStream, isLive = f
                   setActiveOverlay(AR_OVERLAYS[0]);
                   setActiveMask(FACE_MASKS[0]);
                   setActiveBg(BG_EFFECTS[0]);
+                  setDraftBg(BG_EFFECTS[0]);
+                  setCustomBg(null);
+                  bgRequestRef.current++;
+                  setBackgroundStatus('');
                   setIntensity(100);
                   particlesRef.current = [];
                 }}

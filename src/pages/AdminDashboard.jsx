@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { base44 } from '@/api/base44Client';
+import LiveSupportInbox from '@/components/stream/LiveSupportInbox';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
@@ -315,8 +316,13 @@ export default function AdminDashboard() {
               <TabsTrigger value="fraud" className="data-[state=active]:bg-white data-[state=active]:text-black rounded-full px-4 text-white/70 text-sm">
                🛡️ Fraud Monitor
               </TabsTrigger>
+              <TabsTrigger value="live-support" className="data-[state=active]:bg-white data-[state=active]:text-black rounded-full px-4 text-white/70 text-sm">
+                Live Support
+              </TabsTrigger>
             </TabsList>
           </div>
+
+          <TabsContent value="live-support"><LiveSupportInbox /></TabsContent>
 
           {/* Overview */}
           <TabsContent value="overview" className="space-y-4">

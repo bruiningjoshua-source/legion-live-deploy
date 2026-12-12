@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
-import { Heart, Mic, MicOff, Lock, LayoutGrid, Circle, Share2, Video, VideoOff } from 'lucide-react';
+import { Heart, Lock, LayoutGrid, Circle, Share2, Video, VideoOff } from 'lucide-react';
 
 // Bigo's real seat presets (from reference screenshots): 4, 6, 9, 12 total
 // spots INCLUDING the host.
@@ -17,7 +17,6 @@ function getGridCols(count) {
 }
 
 function ParticipantSlot({ participant, isHost, slotIndex, isEmpty, onInvite, onKick, canKick, isLocked, onToggleLock, canRequest, onRequest, mediaStream, cameraOn, isSelf, onToggleOwnCamera }) {
-  const [muted, setMuted] = useState(false);
   const videoElRef = useRef(null);
 
   useEffect(() => {
@@ -73,7 +72,7 @@ function ParticipantSlot({ participant, isHost, slotIndex, isEmpty, onInvite, on
       }}
     >
       {mediaStream && cameraOn !== false ? (
-        <video ref={videoElRef} autoPlay playsInline muted={isSelf} className="w-full h-full object-cover" />
+        <video ref={videoElRef} autoPlay playsInline muted className="w-full h-full object-cover" />
       ) : participant?.avatar_url ? (
         <img src={participant.avatar_url} alt="" className="w-full h-full object-cover" />
       ) : (
@@ -101,11 +100,8 @@ function ParticipantSlot({ participant, isHost, slotIndex, isEmpty, onInvite, on
           )}
           <span className="text-white text-[9px] font-medium truncate">{participant?.display_name || "Guest"}</span>
         </div>
-        <button onClick={(e) => { e.stopPropagation(); setMuted(m => !m); }} className="shrink-0">
-          {muted ? <MicOff className="w-3 h-3 text-red-400" /> : <Mic className="w-3 h-3 text-white/50" />}
-        </button>
-        {isSelf && (
-          <button onClick={(e) => { e.stopPropagation(); onToggleOwnCamera?.(); }} className="shrink-0 ml-1">
+        {isSelf && onToggleOwnCamera && (
+          <button onClick={(e) => { e.stopPropagation(); onToggleOwnCamera(); }} aria-label={cameraOn === false ? 'Turn on my camera' : 'Turn off my camera'} className="shrink-0 ml-1">
             {cameraOn === false ? <VideoOff className="w-3 h-3 text-red-400" /> : <Video className="w-3 h-3 text-white/50" />}
           </button>
         )}
@@ -203,7 +199,7 @@ export default function BigoMultiPanel({
           {Array.from({ length: guestSlots }).map((_, i) => {
             const guest = panelParticipants[i] || null;
             const seatIdx = i + 1;
-            const isSelfSeat = !!guest && !!selfEmail && guest.email === selfEmail;
+            const isSelfSeat = !!guest && !!selfEmail && guest.email?.toLowerCase() === selfEmail.toLowerCase();
             return (
               <ParticipantSlot
                 key={i}
