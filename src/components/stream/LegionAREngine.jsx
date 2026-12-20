@@ -311,19 +311,24 @@ class Particle {
 }
 
 // ── MAIN ENGINE COMPONENT ─────────────────────────────────────────────────
-export default function LegionAREngine({ videoRef, broadcastStream, getCameraSource, screenStream, onProcessedStream, openPanel, onPanelClose, initialTab, toolTarget, mirrored = false, brightness = 1, zoom = 1, initialScene, onSceneChange }) {
+export default function LegionAREngine({ videoRef, broadcastStream, getCameraSource, screenStream, onProcessedStream, openPanel, onPanelClose, panelOpen, onPanelOpenChange, initialTab, toolTarget, previewCanvasTarget, mirrored = false, brightness = 1, zoom = 1, initialScene, onSceneChange }) {
   const [activeFilter, setActiveFilter] = useState(initialScene?.filter || FILTERS[0]);
   const [activeOverlay, setActiveOverlay] = useState(initialScene?.overlay || AR_OVERLAYS[0]);
   const [activeBg, setActiveBg] = useState(initialScene?.background || BG_EFFECTS[0]);
   const [isProcessing, setIsProcessing] = useState(false);
   const [category, setCategory] = useState('all');
-  const [showPanel, setShowPanel] = useState(false);
+  const [internalPanelOpen, setInternalPanelOpen] = useState(false);
+  const showPanel = panelOpen ?? internalPanelOpen;
+  const setShowPanel = onPanelOpenChange ?? setInternalPanelOpen;
   const [showAdvancedPanel, setShowAdvancedPanel] = useState(false);
 
   // Allow parent (magic menu) to open the real filter panel
   useEffect(() => {
-    if (openPanel) { setShowPanel(true); setShowAdvancedPanel(false); }
+    if (openPanel) setInternalPanelOpen(true);
   }, [openPanel]);
+  useEffect(() => {
+    if (showPanel) setShowAdvancedPanel(false);
+  }, [showPanel]);
   const [activeTab, setActiveTab] = useState('filters');
   // If the caller opens the panel wanting a specific tab (e.g. Beauty from the
   // room-tools menu vs. Magic), jump to it each time the panel opens.
@@ -679,21 +684,23 @@ export default function LegionAREngine({ videoRef, broadcastStream, getCameraSou
     setBackgroundStatus(draftBg.id === 'none' ? 'Original background restored' : 'Preparing background…');
   };
 
+  const effectCanvas = isProcessing && !broadcastError && (
+    <canvas
+      ref={canvasRef}
+      className={`absolute inset-0 h-full w-full ${previewCanvasTarget ? 'object-cover' : 'object-contain'}`}
+      style={{ zIndex: 2, pointerEvents: 'none' }}
+    />
+  );
+
   return (
     <>
       {broadcastStream && <video ref={sourceVideoRef} muted playsInline aria-hidden="true" className="pointer-events-none absolute size-px opacity-0" />}
       {broadcastError && <p role="alert" className="absolute left-3 top-1/3 z-10 rounded-lg bg-stone-900 p-2 text-sm text-amber-200">{broadcastError}</p>}
-      {isProcessing && !broadcastError && (
-        <canvas
-          ref={canvasRef}
-          className="absolute inset-0 h-full w-full object-contain"
-          style={{ zIndex: 2, pointerEvents: 'none' }}
-        />
-      )}
+      {previewCanvasTarget ? createPortal(effectCanvas, previewCanvasTarget) : previewCanvasTarget === undefined && effectCanvas}
 
       {toolTarget && createPortal(<div role="group" aria-label="Video tools" className="grid gap-0.5">
         <StreamToolButton icon={Sparkles} aria-expanded={showPanel}
-          onClick={() => { if (showPanel) onPanelClose?.(); setShowPanel(v => !v); setShowAdvancedPanel(false); }}
+          onClick={() => { if (showPanel) onPanelClose?.(); setShowPanel(!showPanel); setShowAdvancedPanel(false); }}
         >
           Effects
           {isProcessing && <span aria-label="Effects active" className="ml-auto size-1.5 rounded-full bg-amber-300" />}
@@ -799,6 +806,8 @@ export default function LegionAREngine({ videoRef, broadcastStream, getCameraSou
                   <div className="grid grid-cols-3 gap-2">
                     {filteredFilters.map(filter => (
                       <button key={filter.id}
+                        type="button"
+                        aria-pressed={activeFilter.id === filter.id}
                         onClick={() => {
                           // Deactivate old, activate new in budget
                           if (activeFilter.id !== 'none') EffectBudget.deactivate(activeFilter.id);

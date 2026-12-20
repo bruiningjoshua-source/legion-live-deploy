@@ -5,7 +5,7 @@ import {
   AlertCircle, CheckCircle, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { base44 } from '@/api/base44Client';
+import { uploadPodcastFile } from './podcastUploads';
 
 function formatTime(s) {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
@@ -104,7 +104,7 @@ function LevelMeter({ level, peak, label }) {
   );
 }
 
-export default function StudioRecorder({ onRecordingReady }) {
+export default function StudioRecorder({ onRecordingReady, onBusyChange, importPending }) {
   const [isRecording, setIsRecording] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [time, setTime] = useState(0);
@@ -113,7 +113,11 @@ export default function StudioRecorder({ onRecordingReady }) {
   const [peakL, setPeakL] = useState(0);
   const [peakR, setPeakR] = useState(0);
   const [recordedUrl, setRecordedUrl] = useState(null);
+  const [recordedFile, setRecordedFile] = useState(null);
+  const [starting, setStarting] = useState(false);
+  const [finishing, setFinishing] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState('');
   const [inputDevice, setInputDevice] = useState('');
   const [devices, setDevices] = useState([]);
   const [showAdvanced, setShowAdvanced] = useState(true);
@@ -121,18 +125,17 @@ export default function StudioRecorder({ onRecordingReady }) {
 
   // Audio controls
   const [gain, setGain] = useState(75);
-  const [noiseGate, setNoiseGate] = useState(-40);
   const [compression, setCompression] = useState(4);
   const [eqLow, setEqLow] = useState(0);
   const [eqMid, setEqMid] = useState(0);
   const [eqHigh, setEqHigh] = useState(0);
-  const [stereoWidth, setStereoWidth] = useState(100);
   const [monitorVolume, setMonitorVolume] = useState(0);
   const [noiseCancel, setNoiseCancel] = useState(true);
   const [echoCancellation, setEchoCancellation] = useState(true);
   const [sampleRate, setSampleRate] = useState(48000);
 
   const mediaRecRef = useRef(null);
+  const mountedRef = useRef(false);
   const chunksRef = useRef([]);
   const streamRef = useRef(null);
   const audioCtxRef = useRef(null);
@@ -140,22 +143,42 @@ export default function StudioRecorder({ onRecordingReady }) {
   const compressorRef = useRef(null);
   const timerRef = useRef(null);
   const analyserLRef = useRef(null);
-  const analyserRRef = useRef(null);
   const animRef = useRef(null);
   const canvasRef = useRef(null);
   const peakTimerRef = useRef({});
 
   useEffect(() => {
+    mountedRef.current = true;
     navigator.mediaDevices?.enumerateDevices().then(d => {
-      setDevices(d.filter(d => d.kind === 'audioinput'));
-    });
+      if (mountedRef.current) setDevices(d.filter(d => d.kind === 'audioinput'));
+    }).catch(() => {});
     return () => {
+      mountedRef.current = false;
+      if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
+        mediaRecRef.current.onstop = null;
+        mediaRecRef.current.stop();
+      }
       clearInterval(timerRef.current);
       cancelAnimationFrame(animRef.current);
       streamRef.current?.getTracks().forEach(t => t.stop());
-      audioCtxRef.current?.close();
+      if (audioCtxRef.current?.state !== 'closed') audioCtxRef.current?.close().catch(() => {});
     };
   }, []);
+
+  useEffect(() => {
+    onBusyChange(starting || isRecording || finishing || uploading);
+    return () => onBusyChange(false);
+  }, [starting, isRecording, finishing, uploading, onBusyChange]);
+
+  useEffect(() => {
+    if (!recordedFile) {
+      setRecordedUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(recordedFile);
+    setRecordedUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [recordedFile]);
 
   // Update gain in real time
   useEffect(() => {
@@ -268,6 +291,8 @@ export default function StudioRecorder({ onRecordingReady }) {
   }, [peakL, peakR]);
 
   const startRecording = async () => {
+    if (starting || finishing || uploading || importPending) return;
+    setStarting(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -279,6 +304,10 @@ export default function StudioRecorder({ onRecordingReady }) {
           channelCount: 2,
         }
       });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       streamRef.current = stream;
       chunksRef.current = [];
       setRecordedUrl(null);
@@ -350,34 +379,45 @@ export default function StudioRecorder({ onRecordingReady }) {
 
       drawWaveform();
 
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
-      const rec = new MediaRecorder(dest.stream, { mimeType });
+      const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(type => MediaRecorder.isTypeSupported(type));
+      const rec = new MediaRecorder(dest.stream, mimeType ? { mimeType } : undefined);
       rec.ondataavailable = e => { if (e.data.size > 0) chunksRef.current.push(e.data); };
-      rec.onstop = async () => {
+      rec.onstop = () => {
         stream.getTracks().forEach(t => t.stop());
         cancelAnimationFrame(animRef.current);
-        const blob = new Blob(chunksRef.current, { type: 'audio/webm' });
-        const file = new File([blob], `recording-${Date.now()}.webm`, { type: 'audio/webm' });
-        setUploading(true);
-        try {
-          const result = await base44.integrations.Core.UploadFile({ file });
-          setRecordedUrl(result.file_url);
-          onRecordingReady?.(result.file_url);
-          toast.success('Recording ready!');
-        } catch (err) {
-          toast.error('Upload failed');
+        if (ctx.state !== 'closed') ctx.close().catch(() => {});
+        if (audioCtxRef.current === ctx) {
+          audioCtxRef.current = null;
+          gainNodeRef.current = null;
+          compressorRef.current = null;
         }
-        setUploading(false);
+        if (!mountedRef.current) return;
+        const type = rec.mimeType || mimeType || 'audio/webm';
+        const extension = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
+        const file = new File(chunksRef.current, `recording-${Date.now()}.${extension}`, { type });
+        setFinishing(false);
+        if (file.size) setRecordedFile(file);
+        else toast.error('No audio was captured. Try recording again.');
       };
 
       rec.start(100);
+      setRecordedFile(null);
+      setUploadError('');
       mediaRecRef.current = rec;
       setIsRecording(true);
       setIsPaused(false);
       setTime(0);
       timerRef.current = setInterval(() => setTime(t => t + 1), 1000);
-    } catch (err) {
-      toast.error('Could not access microphone. Check permissions.');
+    } catch {
+      streamRef.current?.getTracks().forEach(track => track.stop());
+      if (audioCtxRef.current?.state !== 'closed') audioCtxRef.current?.close().catch(() => {});
+      audioCtxRef.current = null;
+      gainNodeRef.current = null;
+      compressorRef.current = null;
+      cancelAnimationFrame(animRef.current);
+      if (mountedRef.current) toast.error('Could not start recording. Check microphone permissions and browser support.');
+    } finally {
+      if (mountedRef.current) setStarting(false);
     }
   };
 
@@ -396,6 +436,7 @@ export default function StudioRecorder({ onRecordingReady }) {
   };
 
   const stopRecording = () => {
+    setFinishing(true);
     mediaRecRef.current?.stop();
     clearInterval(timerRef.current);
     setIsRecording(false);
@@ -405,11 +446,26 @@ export default function StudioRecorder({ onRecordingReady }) {
   };
 
   const discard = () => {
-    setRecordedUrl(null);
+    setRecordedFile(null);
+    setUploadError('');
     setTime(0);
     setLevelL(0);
     setLevelR(0);
     setClipping(false);
+  };
+
+  const uploadRecording = async () => {
+    if (!recordedFile || uploading || importPending) return;
+    setUploading(true);
+    setUploadError('');
+    try {
+      const url = await uploadPodcastFile(recordedFile, 'audio');
+      if (mountedRef.current) onRecordingReady(url, time);
+    } catch (error) {
+      if (mountedRef.current) setUploadError(error.message);
+    } finally {
+      if (mountedRef.current) setUploading(false);
+    }
   };
 
   return (
@@ -525,7 +581,6 @@ export default function StudioRecorder({ onRecordingReady }) {
                   <div className="flex items-start justify-around">
                     <Knob label="Gain" value={gain} min={0} max={200} unit="%" onChange={setGain} color="#f59e0b" />
                     <Knob label="Compress" value={compression} min={1} max={20} unit=":1" onChange={setCompression} color="#a855f7" />
-                    <Knob label="Gate" value={noiseGate} min={-80} max={0} unit="dB" onChange={setNoiseGate} color="#6366f1" />
                     <Knob label="Monitor" value={monitorVolume} min={0} max={100} unit="%" onChange={setMonitorVolume} color="#10b981" />
                   </div>
                 </div>
@@ -537,7 +592,6 @@ export default function StudioRecorder({ onRecordingReady }) {
                     <Knob label="Low 250Hz" value={eqLow} min={-12} max={12} unit="dB" onChange={setEqLow} color="#ef4444" />
                     <Knob label="Mid 2kHz" value={eqMid} min={-12} max={12} unit="dB" onChange={setEqMid} color="#f59e0b" />
                     <Knob label="High 8kHz" value={eqHigh} min={-12} max={12} unit="dB" onChange={setEqHigh} color="#06b6d4" />
-                    <Knob label="Width" value={stereoWidth} min={0} max={200} unit="%" onChange={setStereoWidth} color="#ec4899" />
                   </div>
                 </div>
 
@@ -579,9 +633,9 @@ export default function StudioRecorder({ onRecordingReady }) {
 
         <div className="flex items-center gap-3">
           {!isRecording ? (
-            <button onClick={startRecording}
+            <button onClick={startRecording} disabled={starting || finishing || uploading || importPending || !!recordedFile}
               className="flex items-center gap-2 px-8 py-3 rounded-full bg-red-600 hover:bg-red-500 text-white font-bold text-sm transition-all shadow-[0_0_20px_rgba(239,68,68,0.3)] hover:shadow-[0_0_30px_rgba(239,68,68,0.4)]">
-              <Mic className="w-4 h-4" /> Record
+              <Mic className="w-4 h-4" /> {starting ? 'Opening microphone…' : finishing ? 'Finishing…' : 'Start recording'}
             </button>
           ) : (
             <>
@@ -617,12 +671,16 @@ export default function StudioRecorder({ onRecordingReady }) {
                     <CheckCircle className="w-4 h-4" />
                     <span className="text-sm font-medium">Recording complete — {formatTime(time)}</span>
                   </div>
-                  <button onClick={discard} className="text-white/30 hover:text-red-400 transition-colors">
+                  <button onClick={discard} aria-label="Discard recording" className="text-white/30 hover:text-red-400 transition-colors">
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
                 <audio src={recordedUrl} controls className="w-full" style={{ height: 36 }} />
-                <p className="text-white/20 text-xs">Ready to edit in the DAW editor →</p>
+                {uploadError && <p role="alert" className="text-sm text-red-300">{uploadError}</p>}
+                <div className="flex flex-wrap gap-3">
+                  <button disabled={importPending} onClick={uploadRecording} className="rounded-lg bg-amber-500 px-3 py-2 text-sm font-bold text-black disabled:opacity-50">{uploadError ? 'Retry recording upload' : 'Upload and continue'}</button>
+                  {recordedFile && <a download={recordedFile.name} href={recordedUrl} className="px-3 py-2 text-sm text-amber-300 underline">Download recording</a>}
+                </div>
               </div>
             )}
           </motion.div>

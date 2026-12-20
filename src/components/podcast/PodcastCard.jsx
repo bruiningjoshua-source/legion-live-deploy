@@ -5,12 +5,13 @@ import { motion } from 'framer-motion';
 
 export default function PodcastCard({ podcast, onClick, index = 0 }) {
   return (
-    <motion.div
+    <motion.button
+      type="button"
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ delay: index * 0.05 }}
       onClick={onClick}
-      className="bg-stone-900/50 rounded-xl overflow-hidden border border-amber-600/20 hover:border-amber-500/50 transition-all cursor-pointer group"
+      className="w-full text-left bg-stone-900/50 rounded-xl overflow-hidden border border-amber-600/20 hover:border-amber-500/50 focus-visible:ring-2 focus-visible:ring-amber-400 transition-colors group"
     >
       {podcast.cover_art_url ? (
         <div className="aspect-square overflow-hidden">
@@ -38,6 +39,6 @@ export default function PodcastCard({ podcast, onClick, index = 0 }) {
           </div>
         </div>
       </div>
-    </motion.div>
+    </motion.button>
   );
 }

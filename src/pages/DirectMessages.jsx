@@ -1,13 +1,12 @@
 /**
  * DirectMessages — Private creator DM system with channel-filtered inbox.
- * 8 channel headers: general, games, marketplace, brand_partnerships,
- * amphitheatre, pods, music, senate
+ * Channels: general, games, marketplace, brand partnerships, podcasts, music, senate.
  * Real-time via Supabase Realtime. Notifications fire for new messages.
  */
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/lib/supabase/supabaseCore';
-import { base44 } from '@/api/base44Client';
-import { useQuery } from '@tanstack/react-query';
+import { useAuth } from '@/lib/supabase/SupabaseAuthContext';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Send, Search, ChevronLeft, SquarePen, Mail } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -23,105 +22,148 @@ const CHANNELS = [
 
 export default function DirectMessages() {
   const [activeChannel, setActiveChannel] = useState('general');
-  const [selectedConvo, setSelectedConvo] = useState(null); // {email, name, avatar}
-  const [conversations, setConversations] = useState([]);
-  const [messages, setMessages]           = useState([]);
+  const [selectedConvo, setSelectedConvo] = useState(null);
   const [searchOpen, setSearchOpen]       = useState(false);
-  const [draft, setDraft]                 = useState('');
+  const [drafts, setDrafts]               = useState({});
+  const [pending, setPending]             = useState(null);
+  const [sendFailure, setSendFailure]     = useState(null);
+  const [composing, setComposing]         = useState(false);
+  const [recipient, setRecipient]         = useState('');
+  const [recipientError, setRecipientError] = useState('');
   const [search, setSearch]               = useState('');
-  const [unread, setUnread]               = useState({});
   const bottomRef  = useRef(null);
   const inputRef   = useRef(null);
+  const recipientRef = useRef(null);
 
-  const { data: user } = useQuery({ queryKey:['current-user'], queryFn:()=>base44.auth.me() });
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const email = user?.email;
+  const otherEmail = selectedConvo?.email;
+  const inboxKey = ['dm-inbox', email, activeChannel];
+  const threadKey = ['dm-thread', email, activeChannel, otherEmail];
+  const threadId = JSON.stringify(threadKey);
+  const draft = drafts[threadId] ?? '';
+  const saving = pending?.threadId === threadId;
+  const setDraft = value => setDrafts(current => ({ ...current, [threadId]: value }));
 
-  // ── Load conversations for active channel ──────────────────────────────────
-  const loadConversations = useCallback(async () => {
-    if (!user?.email) return;
-    try {
-      const { data } = await supabase
+  const inbox = useQuery({
+    queryKey: inboxKey,
+    enabled: !!email,
+    queryFn: async () => {
+      const { data, error } = await supabase
         .from('direct_messages')
-        .select('sender_email, recipient_email, message, body, created_at, is_read, channel')
-        .or(`sender_email.eq.${user.email},recipient_email.eq.${user.email}`)
+        .select('sender_email, receiver_email, content, created_at, read')
+        .or(`sender_email.eq.${JSON.stringify(email)},receiver_email.eq.${JSON.stringify(email)}`)
         .eq('channel', activeChannel)
         .order('created_at', { ascending: false });
-
-      if (!data) return;
-      // Build unique conversations
-      const map = {};
+      if (error) throw error;
+      const map = new Map();
       data.forEach(msg => {
-        const other = msg.sender_email === user.email ? msg.recipient_email : msg.sender_email;
-        if (!map[other]) {
-          map[other] = { email: other, name: other.split('@')[0], lastMessage: msg.message || msg.body || '', lastAt: msg.created_at, unread: 0 };
+        const other = msg.sender_email === email ? msg.receiver_email : msg.sender_email;
+        if (!map.has(other)) {
+          map.set(other, { email: other, name: other.split('@')[0], lastMessage: msg.content, unread: 0 });
         }
-        if (msg.recipient_email === user.email && !msg.is_read) map[other].unread++;
+        if (msg.receiver_email === email && !msg.read) map.get(other).unread++;
       });
-      setConversations(Object.values(map).sort((a,b) => new Date(b.lastAt) - new Date(a.lastAt)));
-    } catch (e) { console.error('[DM] load conversations:', e); }
-  }, [user?.email, activeChannel]);
+      return [...map.values()];
+    },
+  });
 
-  useEffect(() => { loadConversations(); }, [loadConversations]);
+  const thread = useQuery({
+    queryKey: threadKey,
+    enabled: !!email && !!otherEmail,
+    queryFn: async () => {
+      const sender = JSON.stringify(email);
+      const receiver = JSON.stringify(otherEmail);
+      const { data, error } = await supabase
+        .from('direct_messages').select('*').eq('channel', activeChannel)
+        .or(`and(sender_email.eq.${sender},receiver_email.eq.${receiver}),and(sender_email.eq.${receiver},receiver_email.eq.${sender})`)
+        .order('created_at', { ascending: true });
+      if (error) throw error;
+      return data;
+    },
+  });
 
-  // ── Load messages for selected conversation ────────────────────────────────
-  const loadMessages = useCallback(async () => {
-    if (!user?.email || !selectedConvo) return;
-    const { data } = await supabase
-      .from('direct_messages')
-      .select('*')
-      .eq('channel', activeChannel)
-      .or(`and(sender_email.eq.${user.email},recipient_email.eq.${selectedConvo.email}),and(sender_email.eq.${selectedConvo.email},recipient_email.eq.${user.email})`)
-      .order('created_at', { ascending: true });
-    setMessages(data || []);
-    // Mark as read
-    await supabase.from('direct_messages')
-      .update({ is_read: true })
-      .eq('recipient_email', user.email)
-      .eq('sender_email', selectedConvo.email)
-      .eq('channel', activeChannel)
-      .eq('is_read', false);
-    setTimeout(() => bottomRef.current?.scrollIntoView({ behavior:'smooth' }), 50);
-  }, [user?.email, selectedConvo, activeChannel]);
+  useEffect(() => {
+    if (!thread.data?.some(msg => msg.receiver_email === email && !msg.read)) return;
+    const markRead = async () => {
+      const { error } = await supabase.from('direct_messages').update({ read: true })
+        .eq('receiver_email', email).eq('sender_email', otherEmail)
+        .eq('channel', activeChannel).eq('read', false);
+      if (!error) queryClient.invalidateQueries({ queryKey: ['dm-inbox', email, activeChannel] });
+    };
+    markRead();
+  }, [thread.data, email, otherEmail, activeChannel, queryClient]);
 
-  useEffect(() => { if (selectedConvo) loadMessages(); }, [loadMessages, selectedConvo]);
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [thread.data, saving]);
 
   // ── Realtime subscription ──────────────────────────────────────────────────
   useEffect(() => {
-    if (!user?.email) return;
+    if (!email) return;
     const channel = supabase
-      .channel(`dm_${user.email}`)
+      .channel(`dm_${email}`)
       .on('postgres_changes', {
         event: 'INSERT', schema: 'public', table: 'direct_messages',
-        filter: `recipient_email=eq.${user.email}`,
+        filter: `receiver_email=eq.${email}`,
       }, payload => {
         const msg = payload.new;
-        if (msg.channel === activeChannel && selectedConvo?.email === msg.sender_email) {
-          setMessages(m => [...m, msg]);
-          setTimeout(() => bottomRef.current?.scrollIntoView({ behavior:'smooth' }), 50);
-        } else {
-          // Update unread count
-          setUnread(u => ({ ...u, [msg.channel]: (u[msg.channel] || 0) + 1 }));
+        queryClient.invalidateQueries({ queryKey: ['dm-thread', email, msg.channel, msg.sender_email] });
+        queryClient.invalidateQueries({ queryKey: ['dm-inbox', email, msg.channel] });
+        if (msg.channel !== activeChannel || otherEmail !== msg.sender_email) {
           toast(`💬 New message in ${CHANNELS.find(c=>c.id===msg.channel)?.label || msg.channel}`, { duration: 3000 });
         }
-        loadConversations();
       })
       .subscribe();
     return () => supabase.removeChannel(channel);
-  }, [user?.email, activeChannel, selectedConvo, loadConversations]);
+  }, [email, activeChannel, otherEmail, queryClient]);
 
-  const sendMessage = async () => {
-    if (!draft.trim() || !selectedConvo || !user?.email) return;
-    const msg = { sender_email: user.email, recipient_email: selectedConvo.email, message: draft.trim(), channel: activeChannel, is_read: false };
+  const sendMessage = async (event) => {
+    event.preventDefault();
+    if (!draft.trim() || !otherEmail || !email || pending) return;
+    const msg = { sender_email: email, receiver_email: otherEmail, content: draft.trim(), channel: activeChannel };
+    setSendFailure(null);
     setDraft('');
-    // Optimistic
-    setMessages(m => [...m, { ...msg, id: 'pending-' + Date.now(), created_at: new Date().toISOString() }]);
-    setTimeout(() => bottomRef.current?.scrollIntoView({ behavior:'smooth' }), 50);
+    setPending({ threadId, message: { ...msg, id: 'pending', created_at: new Date().toISOString() } });
     try {
-      await supabase.from('direct_messages').insert(msg);
-    } catch (e) { toast.error('Failed to send'); }
+      const { data, error } = await supabase.from('direct_messages').insert(msg).select().single();
+      if (error) throw error;
+      await queryClient.cancelQueries({ queryKey: threadKey });
+      queryClient.setQueryData(threadKey, current => [...(current ?? []).filter(item => item.id !== data.id), data]);
+      queryClient.invalidateQueries({ queryKey: threadKey });
+      queryClient.invalidateQueries({ queryKey: inboxKey });
+    } catch {
+      setDraft(draft);
+      setSendFailure(threadId);
+    } finally {
+      setPending(null);
+    }
   };
 
+  const openComposer = () => {
+    setComposing(true);
+    setRecipientError('');
+    requestAnimationFrame(() => recipientRef.current?.focus());
+  };
+
+  const startConversation = (event) => {
+    event.preventDefault();
+    const address = recipient.trim();
+    if (!email || !address || email.toLowerCase() === address.toLowerCase()) {
+      setRecipientError(!email ? 'Sign in to send messages.' : 'Enter another person’s email address.');
+      return;
+    }
+    const existing = inbox.data?.find(convo => convo.email.toLowerCase() === address.toLowerCase());
+    setSelectedConvo(existing ?? { email: address.toLowerCase(), name: address });
+    setComposing(false);
+    setRecipient('');
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+
+  const messages = saving ? [...(thread.data ?? []), pending.message] : thread.data ?? [];
   const ch = CHANNELS.find(c => c.id === activeChannel);
-  const filtered = conversations.filter(c =>
+  const filtered = (inbox.data ?? []).filter(c =>
     !search || c.name?.toLowerCase().includes(search.toLowerCase()) || c.email?.toLowerCase().includes(search.toLowerCase())
   );
 
@@ -131,17 +173,9 @@ export default function DirectMessages() {
       {/* ── Sidebar / Inbox list (mobile-first, clean layout) ── */}
       <div className={`${selectedConvo ? 'hidden md:flex' : 'flex'} flex-col w-full md:w-80 md:border-r border-white/8 bg-[#050508]`}>
 
-        {/* Stories row — quick-access avatars */}
+        {/* Channel shortcuts */}
         <div className="px-4 pt-4 pb-3">
           <div className="flex items-center gap-4 overflow-x-auto no-scrollbar">
-            {/* Your Story */}
-            <button className="flex flex-col items-center gap-1.5 shrink-0">
-              <div className="w-16 h-16 rounded-full flex items-center justify-center border-2 border-dashed border-amber-500/40 bg-white/[0.02]">
-                <span className="text-2xl text-amber-400/70">+</span>
-              </div>
-              <span className="text-[11px] text-white/50">Your Story</span>
-            </button>
-            {/* Channel shortcuts as "stories" */}
             {CHANNELS.slice(0, 6).map(c => (
               <button key={c.id} onClick={() => { setActiveChannel(c.id); setSelectedConvo(null); }}
                 className="flex flex-col items-center gap-1.5 shrink-0">
@@ -181,14 +215,29 @@ export default function DirectMessages() {
         <div className="px-4 pb-2 flex items-center justify-between">
           <h2 className="text-white font-bold text-lg">Messages</h2>
           <div className="flex items-center gap-1">
-            <button onClick={() => setSearchOpen(s => !s)} className="w-9 h-9 rounded-full flex items-center justify-center ll-interactive">
+            <button aria-label="Search messages" onClick={() => setSearchOpen(s => !s)} className="w-9 h-9 rounded-full flex items-center justify-center ll-interactive">
               <Search className="w-4 h-4 text-white/60" />
             </button>
-            <button className="w-9 h-9 rounded-full flex items-center justify-center ll-interactive">
+            <button aria-label="Compose" aria-expanded={composing} onClick={openComposer} className="w-9 h-9 rounded-full flex items-center justify-center ll-interactive">
               <SquarePen className="w-4 h-4 text-white/60" />
             </button>
           </div>
         </div>
+
+        {composing && (
+          <form onSubmit={startConversation} className="px-4 py-2 space-y-2">
+            <label htmlFor="dm-recipient" className="text-white/90 text-sm font-semibold">Recipient email</label>
+            <input ref={recipientRef} id="dm-recipient" type="email" required value={recipient} onChange={event => {
+              setRecipient(event.target.value);
+              setRecipientError('');
+            }} className="ll-input w-full py-2 text-sm" />
+            {recipientError && <p role="alert" className="text-red-400 text-sm">{recipientError}</p>}
+            <div className="flex gap-3 text-sm">
+              <button type="submit" className="text-amber-400 font-medium">Start conversation</button>
+              <button type="button" onClick={() => setComposing(false)} className="text-white/60">Cancel</button>
+            </div>
+          </form>
+        )}
 
         {/* Search (collapsible) */}
         {searchOpen && (
@@ -203,7 +252,11 @@ export default function DirectMessages() {
 
         {/* Conversation list / empty state */}
         <div className="flex-1 overflow-y-auto px-4 pt-1">
-          {filtered.length === 0 ? (
+          {inbox.isError ? (
+            <p role="alert" className="px-3 py-4 text-red-400 text-sm">Could not load conversations.</p>
+          ) : inbox.isLoading ? (
+            <p role="status" className="px-3 py-4 text-white/50 text-sm">Loading conversations…</p>
+          ) : filtered.length === 0 ? (
             <div className="flex flex-col items-center justify-center text-center py-16">
               <div className="w-20 h-20 rounded-full flex items-center justify-center mb-4"
                 style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid rgba(255,255,255,0.06)' }}>
@@ -211,7 +264,7 @@ export default function DirectMessages() {
               </div>
               <p className="text-white font-semibold text-lg">Your inbox is quiet</p>
               <p className="text-white/40 text-sm mt-1">Go start a new conversation.</p>
-              <button className="mt-5 flex items-center gap-2 px-5 py-2.5 rounded-full font-medium text-sm ll-interactive"
+              <button onClick={openComposer} className="mt-5 flex items-center gap-2 px-5 py-2.5 rounded-full font-medium text-sm ll-interactive"
                 style={{ border: '1px solid rgba(200,135,26,0.35)', color: '#e8dcc8' }}>
                 <SquarePen className="w-4 h-4" /> New message
               </button>
@@ -255,7 +308,7 @@ export default function DirectMessages() {
           <>
             {/* Convo header */}
             <div className="flex items-center gap-3 px-4 py-3.5 border-b border-white/8 bg-[#070710] sticky top-0 z-10">
-              <button onClick={() => setSelectedConvo(null)} className="md:hidden ll-interactive mr-1">
+              <button aria-label="Back to conversations" onClick={() => setSelectedConvo(null)} className="md:hidden ll-interactive mr-1">
                 <ChevronLeft className="w-5 h-5 text-white/50" />
               </button>
               <div className="w-9 h-9 rounded-full flex items-center justify-center font-bold"
@@ -272,6 +325,7 @@ export default function DirectMessages() {
 
             {/* Messages */}
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {thread.isError && <p role="alert" className="text-red-400 text-sm">Could not load messages.</p>}
               {messages.map((msg, i) => {
                 const isMe = msg.sender_email === user?.email;
                 return (
@@ -284,9 +338,9 @@ export default function DirectMessages() {
                         borderBottomLeftRadius: !isMe ? 4 : undefined,
                         color: 'rgba(255,255,255,0.9)',
                       }}>
-                      {msg.message || msg.body || ''}
+                      {msg.content}
                       <p className="text-[10px] mt-1 opacity-40">
-                        {new Date(msg.created_at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}
+                        {msg.id === 'pending' ? 'Sending…' : new Date(msg.created_at).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}
                       </p>
                     </div>
                   </div>
@@ -296,20 +350,21 @@ export default function DirectMessages() {
             </div>
 
             {/* Input */}
-            <div className="p-3 border-t border-white/8 bg-[#070710]">
+            <form onSubmit={sendMessage} className="p-3 border-t border-white/8 bg-[#070710]">
+              {sendFailure === threadId && <p role="alert" className="mb-2 text-red-400 text-sm">Message not sent. Your draft is ready to retry.</p>}
               <div className="flex items-center gap-2">
                 <input ref={inputRef} value={draft}
                   onChange={e => setDraft(e.target.value)}
-                  onKeyDown={e => e.key === 'Enter' && !e.shiftKey && sendMessage()}
+                  aria-label="Message" readOnly={saving} maxLength={2000}
                   placeholder={`Message in ${ch?.label}…`}
                   className="ll-input py-2.5 text-sm flex-1" />
-                <button onClick={sendMessage} disabled={!draft.trim()}
+                <button type="submit" aria-label="Send message" disabled={!draft.trim() || !!pending}
                   className="w-10 h-10 rounded-xl flex items-center justify-center ll-interactive disabled:opacity-30 transition-all"
                   style={{ background:`${ch?.color}22`, border:`1px solid ${ch?.color}40` }}>
                   <Send className="w-4 h-4" style={{ color: ch?.color }} />
                 </button>
               </div>
-            </div>
+            </form>
           </>
         )}
       </div>

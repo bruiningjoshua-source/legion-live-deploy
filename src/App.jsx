@@ -4,12 +4,12 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClientInstance } from '@/lib/query-client'
 import NavigationTracker from '@/lib/NavigationTracker'
 import { pagesConfig } from './pages.config'
-import { BrowserRouter as Router, Route, Routes } from 'react-router-dom';
+import { BrowserRouter as Router, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/supabase/SupabaseAuthContext';
 import { MiniPlayerProvider } from '@/components/stream/MiniPlayerContext';
 import FloatingMiniPlayer from '@/components/stream/FloatingMiniPlayer';
-import Auth from './pages/Auth';
+import Auth, { isAuthRoute, isRecoveryRoute } from './pages/Auth';
 import DailyLoginReward from '@/components/rewards/DailyLoginReward';
 import OnboardingFlow from '@/components/onboarding/OnboardingFlow';
 
@@ -23,6 +23,7 @@ const LayoutWrapper = ({ children, currentPageName }) => Layout ?
   : <>{children}</>;
 
 const AuthenticatedApp = () => {
+  const location = useLocation();
   const { isLoadingAuth, isAuthenticated, user } = useAuth();
 
   const [showDailyReward, setShowDailyReward] = React.useState(false);
@@ -54,13 +55,8 @@ const AuthenticatedApp = () => {
     );
   }
 
-  // Unauthenticated: show login page regardless of path
   if (!isAuthenticated) {
-    return (
-      <Routes>
-        <Route path="*" element={<Auth />} />
-      </Routes>
-    );
+    return <Auth />;
   }
 
   return (
@@ -88,7 +84,8 @@ const AuthenticatedApp = () => {
             </React.Fragment>
           );
         })}
-        <Route path="/login" element={<Auth />} />
+        <Route path="/watch-highlight" element={<Navigate to={{ pathname: '/highlights', search: location.search }} replace />} />
+        <Route path="/WatchHighlight" element={<Navigate to={{ pathname: '/highlights', search: location.search }} replace />} />
         <Route path="*" element={<PageNotFound />} />
       </Routes>
       {showOnboarding && user && (
@@ -103,6 +100,10 @@ const AuthenticatedApp = () => {
   );
 };
 
+function AppRoutes() {
+  const location = useLocation();
+  return isAuthRoute(location.pathname) || isRecoveryRoute(location) ? <Auth /> : <AuthenticatedApp />;
+}
 
 function App() {
 
@@ -112,7 +113,7 @@ function App() {
         <MiniPlayerProvider>
           <Router>
             <NavigationTracker />
-            <AuthenticatedApp />
+            <AppRoutes />
             <FloatingMiniPlayer />
           </Router>
           <Toaster />

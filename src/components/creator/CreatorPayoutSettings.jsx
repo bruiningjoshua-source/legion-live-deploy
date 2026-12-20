@@ -34,6 +34,8 @@ import {
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
 import StripeConnectKYC from './StripeConnectKYC';
+import { CREATOR_GIFT_POLICY } from '@/lib/creator-gift-policy.mjs';
+import { PAID_LAUNCH_PAUSED } from '@/lib/paid-operations.mjs';
 
 const PAYOUT_METHODS = [
   { id: 'stripe_connect', name: 'Bank Account (Stripe)', icon: '🏦', placeholder: 'Connect your bank', recommended: true },
@@ -53,8 +55,6 @@ export default function CreatorPayoutSettings({ creator, user }) {
   const [showCashout, setShowCashout] = useState(false);
   const [newMethod, setNewMethod] = useState({ type: '', identifier: '', displayName: '' });
   const [cashoutAmount, setCashoutAmount] = useState('');
-  const [stripeLoading, setStripeLoading] = useState(false);
-  const [stripeStatus, setStripeStatus] = useState(null);
 
   const { data: payoutMethods = [], isLoading: methodsLoading } = useQuery({
     queryKey: ['payout-methods', creator?.id],
@@ -67,50 +67,6 @@ export default function CreatorPayoutSettings({ creator, user }) {
     queryFn: () => base44.entities.CreatorPayout.filter({ creator_id: creator.id }, '-created_date', 20),
     enabled: !!creator?.id
   });
-
-  // Check Stripe Connect status on load
-  React.useEffect(() => {
-    const checkStripeStatus = async () => {
-      if (!creator?.id) return;
-      const stripeMethod = payoutMethods.find(m => m.method_type === 'stripe_connect');
-      if (stripeMethod) {
-        const response = await base44.functions.invoke('stripeConnectOnboard', {
-          action: 'check_status',
-          creatorId: creator.id
-        });
-        setStripeStatus(response.data);
-      }
-    };
-    checkStripeStatus();
-  }, [creator?.id, payoutMethods]);
-
-  const handleStripeConnect = async () => {
-    setStripeLoading(true);
-    const response = await base44.functions.invoke('stripeConnectOnboard', {
-      action: 'create_account',
-      creatorId: creator.id
-    });
-    
-    if (response.data?.url) {
-      window.location.href = response.data.url;
-    } else {
-      toast.error('Failed to start Stripe setup');
-      setStripeLoading(false);
-    }
-  };
-
-  const handleStripeLogin = async () => {
-    setStripeLoading(true);
-    const response = await base44.functions.invoke('stripeConnectOnboard', {
-      action: 'create_login_link',
-      creatorId: creator.id
-    });
-    
-    if (response.data?.url) {
-      window.open(response.data.url, '_blank');
-    }
-    setStripeLoading(false);
-  };
 
   const addMethodMutation = useMutation({
     mutationFn: async (data) => {
@@ -199,7 +155,7 @@ export default function CreatorPayoutSettings({ creator, user }) {
         <CardContent className="p-6">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
-              <p className="text-green-300/70 text-sm mb-1">Available for Cashout</p>
+              <p className="text-green-300/70 text-sm mb-1">{PAID_LAUNCH_PAUSED ? 'Recorded creator earnings' : 'Available for Cashout'}</p>
               <div className="flex items-baseline gap-2">
                 <span className="text-3xl">🪙</span>
                 <span className="text-4xl font-bold text-green-100">
@@ -208,13 +164,14 @@ export default function CreatorPayoutSettings({ creator, user }) {
                 <span className="text-green-300/70">Denarii</span>
               </div>
               <p className="text-green-400/60 text-sm mt-2">
-                ≈ ${(availableBalance * DENARII_TO_USD).toFixed(2)} USD (70% creator share)
+                {PAID_LAUNCH_PAUSED ? 'Payouts are paused while earned balances are verified.'
+                  : `Estimated payout: $${(availableBalance * DENARII_TO_USD).toFixed(2)} USD`}
               </p>
             </div>
             
             <Button
               onClick={() => setShowCashout(true)}
-              disabled={availableBalance < MIN_PAYOUT_DENARII || !defaultMethod}
+              disabled={PAID_LAUNCH_PAUSED || availableBalance < MIN_PAYOUT_DENARII || !defaultMethod}
               className="bg-green-600 hover:bg-green-700 text-white font-bold px-8"
             >
               <DollarSign className="w-5 h-5 mr-2" />
@@ -228,7 +185,7 @@ export default function CreatorPayoutSettings({ creator, user }) {
               <Info className="w-4 h-4 text-amber-400 mt-0.5" />
               <div className="text-xs text-amber-300/80">
                 <p className="font-semibold mb-1">Revenue Split: 30% Platform / 70% Creator</p>
-                <p>For every 180 Denarii gifted to you, you earn $0.60 USD (60% share). Minimum cashout: {MIN_PAYOUT_DENARII.toLocaleString()} Denarii (≈${(MIN_PAYOUT_DENARII * DENARII_TO_USD).toFixed(2)})</p>
+                <p>{CREATOR_GIFT_POLICY}</p>
               </div>
             </div>
           </div>
@@ -246,10 +203,7 @@ export default function CreatorPayoutSettings({ creator, user }) {
           </TabsTrigger>
         </TabsList>
         <TabsContent value="kyc" className="mt-4">
-          <StripeConnectKYC
-            creator={creator}
-            onStatusChange={(s) => setStripeStatus(s)}
-          />
+          <StripeConnectKYC creator={creator} />
         </TabsContent>
         <TabsContent value="other" className="mt-4">
           {/* Other Payout Methods */}
@@ -449,7 +403,7 @@ export default function CreatorPayoutSettings({ creator, user }) {
                 <p className="text-green-300/70 text-sm mb-1">You'll receive</p>
                 <p className="text-3xl font-bold text-green-100">${estimatedPayout.toFixed(2)}</p>
                 <p className="text-green-400/60 text-xs mt-1">
-                  ({cashoutNum.toLocaleString()} Denarii ÷ 180 = USD, your 60% share already applied)
+                  Estimate for {cashoutNum.toLocaleString()} Denarii. Confirm payout eligibility and the final amount before proceeding.
                 </p>
               </div>
             )}

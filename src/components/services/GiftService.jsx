@@ -49,6 +49,7 @@ class GiftService {
       totalCost: result.totalCost || totalCost,
       creatorEarning: result.creatorEarning || 0,
       newBalance: result.newBalance,
+      receiptRecorded: result.receiptRecorded !== false,
     };
   }
 }

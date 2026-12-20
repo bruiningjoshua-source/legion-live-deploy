@@ -1,6 +1,6 @@
-import React, { useMemo } from 'react';
-import { Link } from 'react-router-dom';
-import { createPageUrl } from '@/utils';
+import React, { useEffect, useMemo } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { watchUrl } from './libraryMedia';
 import { base44 } from '@/api/base44Client';
 import { useQuery } from '@tanstack/react-query';
 import { Badge } from "@/components/ui/badge";
@@ -14,8 +14,9 @@ export default function RecommendedVideos({
   currentVideo,
   autoplay,
   onAutoplayChange,
-  onVideoSelect 
+  videoEnded
 }) {
+  const navigate = useNavigate();
   // Fetch all published videos
   const { data: allVideos = [], isLoading } = useQuery({
     queryKey: ['recommended-videos-pool'],
@@ -104,6 +105,12 @@ export default function RecommendedVideos({
 
   // Get "Up Next" video (first in recommendations)
   const upNextVideo = recommendedVideos[0];
+  const upNextUrl = upNextVideo ? watchUrl(upNextVideo.id, upNextVideo.contentType) : null;
+  useEffect(() => {
+    if (!autoplay || !videoEnded || !upNextUrl) return;
+    const timer = setTimeout(() => navigate(upNextUrl, { state: { autoPlay: true } }), 3000);
+    return () => clearTimeout(timer);
+  }, [autoplay, videoEnded, upNextUrl, navigate]);
 
   const formatDuration = (seconds) => {
     if (!seconds) return '';
@@ -117,13 +124,6 @@ export default function RecommendedVideos({
     if (count >= 1000000) return `${(count / 1000000).toFixed(1)}M`;
     if (count >= 1000) return `${(count / 1000).toFixed(1)}K`;
     return count.toString();
-  };
-
-  const getVideoUrl = (video) => {
-    if (video.contentType === 'music') {
-      return createPageUrl(`WatchVideo?id=${video.id}&type=music`);
-    }
-    return createPageUrl(`WatchVideo?id=${video.id}`);
   };
 
   if (isLoading) {
@@ -179,8 +179,7 @@ export default function RecommendedVideos({
             </div>
           </div>
           <Link 
-            to={getVideoUrl(upNextVideo)}
-            onClick={() => onVideoSelect?.(upNextVideo)}
+            to={upNextUrl}
             className="block p-3 hover:bg-stone-700/30 transition-colors"
           >
             <div className="flex gap-3">
@@ -229,8 +228,7 @@ export default function RecommendedVideos({
             transition={{ delay: i * 0.02 }}
           >
             <Link 
-              to={getVideoUrl(video)}
-              onClick={() => onVideoSelect?.(video)}
+              to={watchUrl(video.id, video.contentType)}
               className="flex gap-2 p-2 rounded-lg hover:bg-stone-800/50 transition-colors group"
             >
               <div className="relative w-40 aspect-video rounded-lg overflow-hidden bg-stone-900 shrink-0">

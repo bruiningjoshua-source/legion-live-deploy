@@ -5,8 +5,10 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ProfileCover, ProfileGallery } from '@/components/profile/ProfileMedia';
+import { useProfileMedia } from '@/components/profile/useProfileMedia';
+import { useAuth } from '@/lib/supabase/SupabaseAuthContext';
 import { 
   Crown, 
   Users,
@@ -14,6 +16,7 @@ import {
 } from 'lucide-react';
 
 export default function CreatorProfile() {
+  const { user, isLoadingAuth } = useAuth();
   const urlParams = new URLSearchParams(window.location.search);
   const creatorId = urlParams.get('id');
   const { data: creator, isLoading } = useQuery({
@@ -23,6 +26,7 @@ export default function CreatorProfile() {
     staleTime: 2 * 60 * 1000,
     refetchOnWindowFocus: false
   });
+  const media = useProfileMedia(creator?.id);
 
   // Creator's custom theme (CustomizeTheme page) — scoped to THIS page only via
   // ThemeScope below, unless the creator opted into applyEverywhere (which
@@ -45,9 +49,9 @@ export default function CreatorProfile() {
   const scheduledStreams = allStreams.filter(s => s.status === 'scheduled');
 
   const { data: profilePosts = [] } = useQuery({
-    queryKey: ['creator-profile-posts', creatorId],
+    queryKey: ['creator-profile-posts', creatorId, user?.id ?? 'anonymous'],
     queryFn: () => base44.entities.ProfilePost.filter({ creator_id: creatorId }, '-created_date', 50),
-    enabled: !!creatorId,
+    enabled: !!creatorId && !isLoadingAuth,
     staleTime: 60 * 1000,
     refetchOnWindowFocus: false,
   });
@@ -87,11 +91,8 @@ export default function CreatorProfile() {
     <ThemeScope theme={creatorTheme} className="min-h-screen bg-[#050508] pb-24">
       {/* Hero banner */}
       <div className="relative">
-        <div className="h-36 sm:h-48 bg-gradient-to-r from-amber-900/60 via-stone-800 to-amber-900/60 overflow-hidden">
-          {creator.banner_url
-            ? <img src={creator.banner_url} alt="" className="w-full h-full object-cover opacity-60" />
-            : <div className="absolute inset-0 bg-[url('https://images.unsplash.com/photo-1552832230-c0197dd311b5?w=1200')] bg-cover bg-center opacity-25" />}
-          <div className="absolute inset-0 bg-gradient-to-t from-[#050508] to-transparent" />
+        <div className="relative h-36 overflow-hidden bg-[#24211b] sm:h-48">
+          <ProfileCover banner={creator.banner_url} coverStyle={media.data?.coverStyle} customCover={media.data?.cover} />
         </div>
 
         <div className="max-w-2xl mx-auto px-4 relative">
@@ -123,7 +124,7 @@ export default function CreatorProfile() {
 
       {/* Content */}
       <div className="max-w-2xl mx-auto px-4 mt-8">
-        {(creator.gallery_urls || []).length > 0 && <section className="mb-8"><h2 className="text-lg font-bold text-white mb-3">Gallery</h2><div className="grid grid-cols-3 gap-2 sm:grid-cols-6">{creator.gallery_urls.slice(0, 6).map((url, index) => <img key={url} src={url} alt={`${creator.display_name} gallery image ${index + 1}`} className="aspect-square w-full rounded-md object-cover" />)}</div></section>}
+        <ProfileGallery key={creator.id} creatorId={creator.id} media={media} />
 
         <section className="mb-8"><h2 className="text-lg font-bold text-white mb-3">Updates</h2><div className="space-y-2">{profilePosts.length ? profilePosts.map(post => <article key={post.id} className="ll-card p-4"><p className="text-xs text-white/35">{new Date(post.created_date).toLocaleDateString()}</p><p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-white/85">{post.body}</p></article>) : <p className="py-6 text-sm text-white/40">No updates yet.</p>}</div></section>
 

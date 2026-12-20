@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getDatabase } from '@netlify/database';
 import { getStore } from '@netlify/blobs';
 import { openDestination, relayRequest, sealDestination } from './youtube-relay.mjs';
+import { isMultiPanelStream, isPanelSeatCount } from '../../src/lib/panel-seats.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const youtubeId = /^[\w-]{11}$/;
@@ -22,7 +23,7 @@ export async function getRoom(admin, id, marketplace = false) {
     return { ...room, creator_email: partner?.user_email };
   }
   const { data, error } = await admin.from('streams')
-    .select('id, title, creator_id, creator_email, status, creators(user_email)').eq('id', id).maybeSingle();
+    .select('id, title, creator_id, creator_email, status, stream_type, creators(user_email)').eq('id', id).maybeSingle();
   if (error) throw new Error('Could not verify the live room.');
   return data;
 }
@@ -64,15 +65,32 @@ export async function liveRoomTools({ admin, supabase, user, params = {} }) {
   const { action, streamId } = params;
   if (!uuid.test(streamId || '')) return respond(400, 'A valid stream is required.');
   const room = await getRoom(admin, streamId);
-  if (room?.status !== 'live') return respond(404, 'This room is not live.');
+  const settingPanelSize = action === 'panel_seat_count';
+  if (room?.status !== 'live' && !(settingPanelSize && room?.status === 'scheduled')) return respond(404, 'This room is not live.');
   const host = isOwner(user?.email, room.creator_email || room.creators?.user_email);
+  if (settingPanelSize) {
+    if (!user?.id || !user.email) return respond(401, 'Sign in to change the panel size.');
+    if (!host) return respond(403, 'Only the host can change the panel size.');
+    if (!isMultiPanelStream(room.stream_type) || !isPanelSeatCount(params.value)) {
+      return respond(400, 'Choose 4, 6, 9, or 12 seats for a multi-panel stream.');
+    }
+    if (room.status === 'live') {
+      const { data: occupied, error } = await admin.from('stream_panel_seats').select('seat_index')
+        .eq('stream_id', streamId).gte('seat_index', params.value).not('occupant_email', 'is', null).limit(1);
+      if (error) throw new Error('Could not check occupied seats.');
+      if (occupied?.length) return respond(409, 'Move or remove guests in the higher seats before reducing the panel size.');
+    }
+    const { sql } = getDatabase();
+    const [settings] = await sql`INSERT INTO live_room_programs (stream_id, panel_seat_count) VALUES (${streamId}, ${params.value}) ON CONFLICT (stream_id) DO UPDATE SET panel_seat_count = EXCLUDED.panel_seat_count RETURNING *`;
+    return { settings };
+  }
   const { sql } = getDatabase();
   if (!host && (action === 'get' || action === 'support')) {
     const { data, error } = await supabase.rpc('has_ppv_access', { p_stream_id: streamId, p_email: user?.email || '' });
     if (error || data !== true) return respond(403, 'Room access is required.');
   }
   if (action === 'get') {
-    const [settings] = await sql`SELECT topic, program, youtube_id, youtube_started_at, welcome, chat_mode, pinned_message FROM live_room_programs WHERE stream_id = ${streamId}`;
+    const [settings] = await sql`SELECT topic, program, youtube_id, youtube_started_at, welcome, chat_mode, pinned_message, panel_seat_count FROM live_room_programs WHERE stream_id = ${streamId}`;
     const [relay] = host ? await sql`SELECT active FROM live_room_youtube_relays WHERE stream_id = ${streamId}` : [];
     return { settings: settings || {}, relayActive: !!relay?.active };
   }

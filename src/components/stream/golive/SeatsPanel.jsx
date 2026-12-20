@@ -1,49 +1,44 @@
 import React from 'react';
-import { motion } from 'framer-motion';
 import { X, Armchair } from 'lucide-react';
 
-const SEAT_OPTIONS = [4, 6, 9, 12];
+import { PANEL_SEAT_PRESETS } from '@/lib/panel-seats.mjs';
 
-export default function SeatsPanel({ seats, onSeatsChange, onClose }) {
+export default function SeatsPanel({ seats, onSeatsChange, onClose, disabled }) {
   return (
-    <motion.div
-      initial={{ y: '100%' }}
-      animate={{ y: 0 }}
-      exit={{ y: '100%' }}
-      transition={{ type: 'spring', damping: 30, stiffness: 400 }}
-      className="absolute bottom-0 left-0 right-0 z-50 bg-white rounded-t-3xl"
-      style={{ paddingBottom: 'max(16px, env(safe-area-inset-bottom))' }}
-    >
-      <div className="flex justify-center pt-3 pb-1">
-        <div className="w-10 h-1 rounded-full bg-gray-300" />
-      </div>
-
-      <div className="flex items-center justify-between px-5 pb-4">
-        <h3 className="text-black font-bold text-base">Number of Seats</h3>
-        <button onClick={onClose} className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center">
-          <X className="w-4 h-4 text-gray-500" />
+    <section id="studio-panel-seats" aria-labelledby="studio-panel-seats-label" className="mt-2 rounded-xl border border-white/10 bg-white/5 p-3">
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div>
+          <h4 id="studio-panel-seats-label" className="text-xs font-semibold text-white">Panel seat count</h4>
+          <p className="text-xs text-white/60">Includes your host seat</p>
+        </div>
+        <button type="button" onClick={onClose} aria-label="Close seat settings"
+          className="grid size-9 shrink-0 place-items-center rounded-lg text-white/75 hover:bg-white/10 focus-visible:outline focus-visible:outline-amber-300">
+          <X className="size-4" aria-hidden="true" />
         </button>
       </div>
 
-      <div className="flex items-center gap-3 px-5 pb-6">
-        {SEAT_OPTIONS.map(count => {
+      <div className="grid grid-cols-4 gap-1.5">
+        {PANEL_SEAT_PRESETS.map(count => {
           const active = seats === count;
           return (
             <button
               key={count}
+              type="button"
+              aria-pressed={active}
+              disabled={disabled}
               onClick={() => onSeatsChange(count)}
-              className={`flex items-center gap-2 px-5 py-3 rounded-full border-2 transition-all font-semibold text-sm ${
+              className={`flex min-h-11 items-center justify-center gap-1 rounded-lg border px-1 text-sm font-semibold transition-colors focus-visible:outline focus-visible:outline-amber-300 disabled:opacity-60 ${
                 active
-                  ? 'border-cyan-400 bg-cyan-50 text-cyan-600'
-                  : 'border-gray-200 bg-white text-gray-500'
+                  ? 'border-amber-300/50 bg-amber-300/10 text-amber-200'
+                  : 'border-white/15 text-white/75 hover:bg-white/10'
               }`}
             >
-              <Armchair className="w-4 h-4" />
+              <Armchair className="size-3.5" aria-hidden="true" />
               {count}
             </button>
           );
         })}
       </div>
-    </motion.div>
+    </section>
   );
 }
