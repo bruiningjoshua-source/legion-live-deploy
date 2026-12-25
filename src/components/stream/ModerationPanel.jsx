@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,7 +26,6 @@ import {
   CheckCircle,
   XCircle
 } from 'lucide-react';
-import { toast } from 'sonner';
 
 export default function ModerationPanel({ 
   isOpen, 
@@ -35,7 +33,7 @@ export default function ModerationPanel({
   streamId,
   viewers = [],
   moderators = [],
-  kickedUsers = [],
+  kickedUsers,
   chatMuted = false,
   onToggleChatMute,
   onAppointModerator,
@@ -49,43 +47,11 @@ export default function ModerationPanel({
 }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTab, setSelectedTab] = useState('viewers');
-  const queryClient = useQueryClient();
 
   const filteredViewers = viewers.filter(v => 
     v.display_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
     v.email?.toLowerCase().includes(searchQuery.toLowerCase())
   );
-
-  const appointModMutation = useMutation({
-    mutationFn: async (viewer) => {
-      // In production, this would update the stream's moderator list
-      onAppointModerator?.(viewer);
-      return viewer;
-    },
-    onSuccess: (viewer) => {
-      toast.success(`${viewer.display_name || viewer.email} is now a moderator`);
-    }
-  });
-
-  const removeModMutation = useMutation({
-    mutationFn: async (mod) => {
-      onRemoveModerator?.(mod);
-      return mod;
-    },
-    onSuccess: (mod) => {
-      toast.success(`Removed ${mod.display_name || mod.email} as moderator`);
-    }
-  });
-
-  const kickMutation = useMutation({
-    mutationFn: async (viewer) => {
-      onKickViewer?.(viewer);
-      return viewer;
-    },
-    onSuccess: (viewer) => {
-      toast.success(`Kicked ${viewer.display_name || viewer.email} from stream`);
-    }
-  });
 
   return (
     <Dialog open={isOpen} onOpenChange={onClose}>
@@ -123,7 +89,7 @@ export default function ModerationPanel({
             className={selectedTab === 'viewers' ? 'bg-amber-600' : 'text-amber-300'}
           >
             <Users className="w-4 h-4 mr-1" />
-            Viewers ({viewers.length})
+            Participants ({viewers.length})
           </Button>
           <Button
             size="sm"
@@ -134,7 +100,7 @@ export default function ModerationPanel({
             <Crown className="w-4 h-4 mr-1" />
             Mods ({moderators.length})
           </Button>
-          <Button
+          {kickedUsers && <Button
             size="sm"
             variant={selectedTab === 'kicked' ? 'default' : 'ghost'}
             onClick={() => setSelectedTab('kicked')}
@@ -142,7 +108,7 @@ export default function ModerationPanel({
           >
             <Ban className="w-4 h-4 mr-1" />
             Kicked ({kickedUsers.length})
-          </Button>
+          </Button>}
         </div>
 
         {/* Search */}
@@ -175,8 +141,8 @@ export default function ModerationPanel({
                       isHost={isHost}
                       isMod={currentUserIsMod}
                       isModerator={moderators.some(m => m.email === viewer.email)}
-                      onAppoint={() => appointModMutation.mutate(viewer)}
-                      onKick={() => kickMutation.mutate(viewer)}
+                      onAppoint={() => onAppointModerator?.(viewer)}
+                      onKick={() => onKickViewer?.(viewer)}
                       onMuteAudio={() => onMuteViewerAudio?.(viewer)}
                       onEndCamera={() => onEndViewerCamera?.(viewer)}
                     />
@@ -204,7 +170,7 @@ export default function ModerationPanel({
                       key={mod.email || i}
                       moderator={mod}
                       isHost={isHost}
-                      onRemove={() => removeModMutation.mutate(mod)}
+                      onRemove={() => onRemoveModerator?.(mod)}
                     />
                   ))
                 ) : (
@@ -217,7 +183,7 @@ export default function ModerationPanel({
               </motion.div>
             )}
 
-            {selectedTab === 'kicked' && (
+            {selectedTab === 'kicked' && kickedUsers && (
               <motion.div
                 key="kicked"
                 initial={{ opacity: 0, y: 10 }}
@@ -230,14 +196,14 @@ export default function ModerationPanel({
                     {kickedUsers.map((user, i) => (
                       <KickedItem key={user.email || i} user={user} />
                     ))}
-                    <Button
+                    {onResetKicks && <Button
                       onClick={onResetKicks}
                       variant="outline"
                       className="w-full mt-4 border-amber-600/30 text-amber-300"
                     >
                       <RefreshCw className="w-4 h-4 mr-2" />
                       Reset All Kicks
-                    </Button>
+                    </Button>}
                   </>
                 ) : (
                   <div className="text-center py-8">

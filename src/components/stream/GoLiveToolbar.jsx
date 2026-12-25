@@ -14,8 +14,8 @@ const TOOLS = [
   { id: 'obs',      icon: Monitor,  label: 'OBS' },
 ];
 
-export default function GoLiveToolbar({ activeTool, onToolSelect, audioOnly, disabled }) {
-  const tools = audioOnly ? TOOLS.filter(tool => ['seats', 'theme', 'obs'].includes(tool.id)) : TOOLS;
+export default function GoLiveToolbar({ activeTool, onToolSelect, audioOnly, showSeats, disabled }) {
+  const tools = TOOLS.filter(tool => (tool.id !== 'seats' || showSeats) && (!audioOnly || ['theme', 'obs'].includes(tool.id)));
   return (
     <div className="grid grid-cols-[repeat(auto-fit,minmax(60px,1fr))] gap-1.5">
       {tools.map(tool => {
@@ -26,6 +26,8 @@ export default function GoLiveToolbar({ activeTool, onToolSelect, audioOnly, dis
             key={tool.id}
             type="button"
             disabled={disabled}
+            aria-expanded={tool.id === 'seats' || tool.id === 'magic' ? active : undefined}
+            aria-controls={tool.id === 'seats' && active ? 'studio-panel-seats' : undefined}
             onClick={() => onToolSelect(active ? null : tool.id)}
             className={`flex min-h-12 items-center justify-center gap-1.5 rounded-lg border px-1 text-[10px] font-semibold transition-colors ${active ? 'border-amber-300/50 bg-amber-300/10 text-amber-200' : 'border-white/10 bg-white/5 text-white/75 hover:bg-white/10'}`}
           >

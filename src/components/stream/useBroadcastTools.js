@@ -9,6 +9,7 @@ export default function useBroadcastTools(streamId, localBroadcast) {
   const [singing, setSinging] = useState(false);
   const outputTrack = useRef(null);
   const screenRef = useRef(null);
+  const screenRequest = useRef(null);
   const mixerRef = useRef(null);
   const liveOwner = useRef(null);
   const currentMicMuted = useRef(micMuted);
@@ -25,6 +26,7 @@ export default function useBroadcastTools(streamId, localBroadcast) {
       liveOwner.current = null;
       screenRef.current?.getTracks().forEach(track => track.stop());
       screenRef.current = null;
+      screenRequest.current = null;
       const mixer = mixerRef.current;
       if (mixer) {
         mixer.music.pause();
@@ -53,15 +55,23 @@ export default function useBroadcastTools(streamId, localBroadcast) {
   };
   const toggleScreen = async () => {
     if (screenRef.current) return stopScreen();
+    if (screenRequest.current) return;
     if (!videoReady || !navigator.mediaDevices?.getDisplayMedia) throw new Error('Screen sharing requires an active camera broadcast and a compatible desktop browser.');
-    const source = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-    if (liveOwner.current !== streamId || !source.getVideoTracks().length) {
-      source.getTracks().forEach(track => track.stop());
-      throw new Error('No screen was selected for this broadcast.');
+    const request = navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    screenRequest.current = request;
+    try {
+      const source = await request;
+      const videoTrack = source.getVideoTracks()[0];
+      if (screenRequest.current !== request || liveOwner.current !== streamId || !videoTrack) {
+        source.getTracks().forEach(track => track.stop());
+        return;
+      }
+      screenRef.current = source;
+      setScreenStream(source);
+      videoTrack.addEventListener('ended', () => { if (screenRef.current === source) stopScreen(); }, { once: true });
+    } finally {
+      if (screenRequest.current === request) screenRequest.current = null;
     }
-    screenRef.current = source;
-    setScreenStream(source);
-    source.getVideoTracks()[0].addEventListener('ended', () => { if (screenRef.current === source) stopScreen(); }, { once: true });
   };
 
   const activateMixer = async () => {

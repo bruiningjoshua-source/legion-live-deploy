@@ -124,6 +124,10 @@ const AuthenticatedApp = () => {
   );
 };
 
+function AppRoutes() {
+  const location = useLocation();
+  return isAuthRoute(location.pathname) || isRecoveryRoute(location) ? <Auth /> : <AuthenticatedApp />;
+}
 
 function AppRoutes() {
   const location = useLocation();

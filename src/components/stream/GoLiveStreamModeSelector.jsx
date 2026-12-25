@@ -3,7 +3,7 @@ import React from 'react';
 const MODES = [
   { id: 'solo',        label: 'Solo' },
   { id: 'audio_live',  label: 'Audio' },
-  { id: 'multi_guest', label: 'Multi' },
+  { id: 'multi_panel', label: 'Multi' },
   { id: 'pk_battle',   label: 'PK' },
   { id: 'game_live',   label: 'Game' },
 ];

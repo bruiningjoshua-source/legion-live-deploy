@@ -118,7 +118,7 @@ const RomanShield = ({ children }) => (
 const QUICK_ACTIONS = [
   { id: 'live', label: 'Live Now', sublabel: '2.4K watching', icon: Radio, page: 'Explore', gradient: 'from-red-500 to-rose-600' },
   { id: 'videos', label: 'Videos', sublabel: 'Shorts & VODs', icon: Film, page: 'TheAmphitheatre', gradient: 'from-purple-500 to-violet-600' },
-  { id: 'gaming', label: 'Gaming', sublabel: 'Stream setup', icon: Gamepad2, page: 'TheGamingHub', gradient: 'from-blue-500 to-cyan-600' },
+  { id: 'gaming', label: 'Gaming', sublabel: 'Stream setup', icon: Gamepad2, page: 'GamingHub', gradient: 'from-blue-500 to-cyan-600' },
   { id: 'shop', label: 'Shop', sublabel: 'Affiliate deals', icon: ShoppingBag, page: 'AffiliateHub', gradient: 'from-emerald-500 to-green-600' },
 ];
 

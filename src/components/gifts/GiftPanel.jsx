@@ -283,7 +283,7 @@ export default function GiftPanel({ gifts = [], walletBalance = 0, onSendGift, o
             if (hasGifts) handleSendAll();
             else if (selectedGift) handleQuickSend(selectedGift);
           }}
-          disabled={isSending || (!hasGifts && !selectedGift) || (selectedGift && !hasGifts && (selectedGift.cost_denarii || 0) > walletBalance)}
+          disabled={isSending || (hasGifts ? !canAfford : !selectedGift || (selectedGift.cost_denarii || 0) > walletBalance)}
           className="ll-btn ll-btn-primary shrink-0 !h-9 !px-6 !rounded-full"
         >
           {isSending ? 'Sending…' : 'Send'}

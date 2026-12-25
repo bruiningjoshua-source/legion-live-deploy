@@ -1,6 +1,9 @@
 import { createClient } from '@supabase/supabase-js';
 import { createHash, randomBytes, createCipheriv, randomInt } from 'node:crypto';
 import { getRoom, liveChatRestriction, liveRoomTools, liveYoutubeRelay, privateReplay, liveSupportInbox } from '../lib/live-room-tools.mjs';
+import { denariiCheckoutParams, ownsStripePayment } from '../lib/denarii-checkout.mjs';
+import { paidActionPaused } from '../lib/paid-launch-gate.mjs';
+import { findDenariiPack } from '../../src/lib/denarii-catalog.mjs';
 
 // ── Admin allowlist — only these emails can ever be admin ────────────────────
 const ADMIN_ALLOWLIST = new Set([
@@ -182,19 +185,22 @@ const handlers = {
     const { streamId } = params || {};
     if (!streamId) return json(400, { error: 'streamId required' });
 
-    const { data: stream } = await admin.from('streams')
-      .select('id, creator_email, status').eq('id', streamId).single();
+    const { data: stream, error: lookupError } = await admin.from('streams')
+      .select('id, creator_id, creator_email, status').eq('id', streamId).maybeSingle();
+    if (lookupError) throw lookupError;
     if (!stream) return json(404, { error: 'Stream not found' });
     if (String(stream.creator_email).toLowerCase() !== user.email.toLowerCase()) {
       return json(403, { error: 'Only the host can confirm their own stream' });
     }
     if (stream.status === 'live') return json(200, { alreadyLive: true });
 
-    await admin.from('streams').update({ status: 'live' }).eq('id', streamId);
-    const { data: streamRow } = await admin.from('streams').select('creator_id').eq('id', streamId).single();
-    if (streamRow?.creator_id) {
-      await admin.from('creators').update({ is_live: true }).eq('id', streamRow.creator_id);
+    if (stream.status === 'ended') return json(409, { error: 'The stream has ended.' });
+    if (stream.creator_id) {
+      const { error } = await admin.from('creators').update({ is_live: true }).eq('id', stream.creator_id);
+      if (error) throw error;
     }
+    const { error } = await admin.from('streams').update({ status: 'live' }).eq('id', streamId);
+    if (error) throw error;
     return json(200, { live: true });
   },
 
@@ -495,66 +501,73 @@ const handlers = {
     if (!streamId || !action) return json(400, { error: 'streamId and action required' });
     const db = admin;
 
-    const { data: stream } = await db.from('streams').select('id, creator_id').eq('id', streamId).single().catch(() => ({ data: null }));
-    if (!stream) return json(404, { error: 'Stream not found' });
-    const { data: hostCreator } = await db.from('creators').select('user_email').eq('id', stream.creator_id).single().catch(() => ({ data: null }));
-    const isHost = hostCreator?.user_email === user.email;
+    const stream = await getRoom(db, streamId);
+    if (stream?.status !== 'live') return json(404, { error: 'Stream not found' });
+    const isHost = (stream.creator_email || stream.creators?.user_email)?.toLowerCase() === user.email?.toLowerCase();
     let isMod = false;
     if (!isHost) {
       const { data: mod } = await db.from('stream_moderators').select('id')
-        .eq('stream_id', streamId).eq('moderator_email', user.email).eq('is_active', true).maybeSingle().catch(() => ({ data: null }));
+        .eq('stream_id', streamId).eq('moderator_email', user.email).eq('is_active', true).maybeSingle();
       isMod = !!mod;
     }
     const hostOrMod = isHost || isMod;
+    if (['lock', 'unlock', 'request', 'accept', 'invite', 'remove_occupant'].includes(action) &&
+        (!Number.isInteger(seatIndex) || seatIndex < 1 || seatIndex > 11)) {
+      return json(400, { error: 'A valid guest seat is required.' });
+    }
+    const writeSeat = async query => {
+      const { error } = await query;
+      if (error) throw error;
+    };
 
     switch (action) {
       case 'lock':
       case 'unlock': {
         if (!hostOrMod) return json(403, { error: 'Only host/mods can lock seats' });
-        await db.from('stream_panel_seats').upsert({
+        await writeSeat(db.from('stream_panel_seats').upsert({
           stream_id: streamId, seat_index: seatIndex, is_locked: action === 'lock', updated_at: new Date().toISOString(),
-        }, { onConflict: 'stream_id,seat_index' });
+        }, { onConflict: 'stream_id,seat_index' }));
         return { ok: true, seatIndex, locked: action === 'lock' };
       }
       case 'request': {
         // A viewer asks to join. Only allowed if at least one seat is unlocked/open.
-        await db.from('stream_join_requests').upsert({
+        await writeSeat(db.from('stream_join_requests').upsert({
           stream_id: streamId, requester_email: user.email, requester_name: targetName || user.email.split('@')[0], status: 'pending',
-        }, { onConflict: 'stream_id,requester_email' });
+        }, { onConflict: 'stream_id,requester_email' }));
         return { ok: true, requested: true };
       }
       case 'accept': {
         if (!hostOrMod) return json(403, { error: 'Only host/mods can accept' });
-        await db.from('stream_join_requests').update({ status: 'accepted' })
-          .eq('stream_id', streamId).eq('requester_email', targetEmail);
-        await db.from('stream_panel_seats').upsert({
+        await writeSeat(db.from('stream_panel_seats').upsert({
           stream_id: streamId, seat_index: seatIndex, occupant_email: targetEmail, occupant_name: targetName, is_locked: false, updated_at: new Date().toISOString(),
-        }, { onConflict: 'stream_id,seat_index' });
+        }, { onConflict: 'stream_id,seat_index' }));
+        await writeSeat(db.from('stream_join_requests').update({ status: 'accepted' })
+          .eq('stream_id', streamId).eq('requester_email', targetEmail));
         return { ok: true, accepted: targetEmail, seatIndex };
       }
       case 'decline': {
         if (!hostOrMod) return json(403, { error: 'Only host/mods can decline' });
-        await db.from('stream_join_requests').update({ status: 'declined' })
-          .eq('stream_id', streamId).eq('requester_email', targetEmail);
+        await writeSeat(db.from('stream_join_requests').update({ status: 'declined' })
+          .eq('stream_id', streamId).eq('requester_email', targetEmail));
         return { ok: true, declined: targetEmail };
       }
       case 'invite': {
         if (!hostOrMod) return json(403, { error: 'Only host/mods can invite' });
-        await db.from('stream_panel_seats').upsert({
+        await writeSeat(db.from('stream_panel_seats').upsert({
           stream_id: streamId, seat_index: seatIndex, occupant_email: targetEmail, occupant_name: targetName, is_locked: false, updated_at: new Date().toISOString(),
-        }, { onConflict: 'stream_id,seat_index' });
+        }, { onConflict: 'stream_id,seat_index' }));
         return { ok: true, invited: targetEmail, seatIndex };
       }
       case 'remove_occupant': {
         if (!hostOrMod) return json(403, { error: 'Only host/mods can remove' });
-        await db.from('stream_panel_seats').update({ occupant_email: null, occupant_name: null })
-          .eq('stream_id', streamId).eq('seat_index', seatIndex);
+        await writeSeat(db.from('stream_panel_seats').update({ occupant_email: null, occupant_name: null })
+          .eq('stream_id', streamId).eq('seat_index', seatIndex));
         return { ok: true, removed: seatIndex };
       }
       case 'leave': {
         // Occupant leaves their own seat
-        await db.from('stream_panel_seats').update({ occupant_email: null, occupant_name: null })
-          .eq('stream_id', streamId).eq('occupant_email', user.email);
+        await writeSeat(db.from('stream_panel_seats').update({ occupant_email: null, occupant_name: null })
+          .eq('stream_id', streamId).eq('occupant_email', user.email));
         return { ok: true, left: true };
       }
       default:
@@ -566,32 +579,36 @@ const handlers = {
   async streamModerate({ admin, user, params }) {
     if (!user) return json(401, { error: 'Unauthorized' });
     const { streamId, action, targetEmail, value } = params || {};
-    if (!streamId || !action) return json(400, { error: 'streamId and action required' });
+    if (!streamId || !action || typeof targetEmail !== 'string' || !targetEmail.trim()) {
+      return json(400, { error: 'Stream, action and target required.' });
+    }
     const db = admin;
 
     // Authorize: must be the stream host OR an active appointed moderator.
-    const { data: stream } = await db.from('streams').select('id, creator_id').eq('id', streamId).single().catch(() => ({ data: null }));
-    if (!stream) return json(404, { error: 'Stream not found' });
-    const { data: hostCreator } = await db.from('creators').select('user_email').eq('id', stream.creator_id).single().catch(() => ({ data: null }));
-    const isHost = hostCreator?.user_email === user.email;
+    const stream = await getRoom(db, streamId);
+    if (stream?.status !== 'live') return json(404, { error: 'Stream not found' });
+    const isHost = (stream.creator_email || stream.creators?.user_email)?.toLowerCase() === user.email?.toLowerCase();
     let isMod = false;
     if (!isHost) {
       const { data: mod } = await db.from('stream_moderators')
-        .select('id').eq('stream_id', streamId).eq('moderator_email', user.email).eq('is_active', true).maybeSingle().catch(() => ({ data: null }));
+        .select('id').eq('stream_id', streamId).eq('moderator_email', user.email).eq('is_active', true).maybeSingle();
       isMod = !!mod;
     }
     if (!isHost && !isMod) return json(403, { error: 'Not authorized to moderate this stream' });
 
-    const upsertGuest = async (patch) => {
-      await db.from('stream_guest_states').upsert({
-        stream_id: streamId, guest_email: targetEmail, updated_by: user.email, updated_at: new Date().toISOString(), ...patch,
-      }, { onConflict: 'stream_id,guest_email' });
+    const applyModeration = async query => {
+      const { error } = await query;
+      if (error) throw error;
     };
+    const upsertGuest = patch => applyModeration(db.from('stream_guest_states').upsert({
+        stream_id: streamId, guest_email: targetEmail, updated_by: user.email, updated_at: new Date().toISOString(), ...patch,
+      }, { onConflict: 'stream_id,guest_email' }));
     const logAction = async () => {
-      await db.from('moderation_actions').insert({
+      const { error } = await db.from('moderation_actions').insert({
         stream_id: streamId, action_type: action, target_email: targetEmail, moderator_email: user.email,
         reason: (action === 'ban' || action === 'kick') ? (value || null) : null,
-      }).catch(() => {});
+      });
+      if (error) console.error('[streamModerate] Moderation log insert failed:', error.code || 'unknown');
     };
 
     switch (action) {
@@ -604,25 +621,25 @@ const handlers = {
       case 'kick':        await upsertGuest({ is_kicked: true }); break;
       case 'ban':
         await upsertGuest({ is_kicked: true });
-        await db.from('user_bans').insert({
+        await applyModeration(db.from('user_bans').insert({
           banned_user_email: targetEmail, banned_by_email: user.email, stream_id: streamId,
           is_active: true, is_platform_ban: false, is_global: false, reason: value || 'Stream violation',
-        }).catch(() => {});
+        }));
         break;
       case 'unban':
-        await db.from('user_bans').update({ is_active: false })
-          .eq('stream_id', streamId).eq('banned_user_email', targetEmail).eq('is_active', true).catch(() => {});
+        await applyModeration(db.from('user_bans').update({ is_active: false })
+          .eq('stream_id', streamId).eq('banned_user_email', targetEmail).eq('is_active', true));
         break;
       case 'appoint_mod':
         if (!isHost) return json(403, { error: 'Only the host can appoint moderators' });
-        await db.from('stream_moderators').upsert({
+        await applyModeration(db.from('stream_moderators').upsert({
           stream_id: streamId, creator_email: user.email, moderator_email: targetEmail, is_active: true,
-        }, { onConflict: 'stream_id,moderator_email' }).catch(() => {});
+        }, { onConflict: 'stream_id,moderator_email' }));
         break;
       case 'remove_mod':
         if (!isHost) return json(403, { error: 'Only the host can remove moderators' });
-        await db.from('stream_moderators').update({ is_active: false })
-          .eq('stream_id', streamId).eq('moderator_email', targetEmail).catch(() => {});
+        await applyModeration(db.from('stream_moderators').update({ is_active: false })
+          .eq('stream_id', streamId).eq('moderator_email', targetEmail));
         break;
       default:
         return json(400, { error: `Unknown action: ${action}` });
@@ -858,7 +875,7 @@ const handlers = {
       .from('gift_transactions')
       .select('id', { count: 'exact', head: true })
       .eq('sender_email', user.email)
-      .gte('created_at', oneMinuteAgo);
+      .gte('created_date', oneMinuteAgo);
     if ((recentGifts || 0) >= 30) {
       return json(429, { error: 'Too many gifts — please slow down' });
     }
@@ -867,21 +884,23 @@ const handlers = {
     let resolvedSenderWalletId = senderWalletId;
     let resolvedReceiverWalletId = receiverWalletId;
     let resolvedAmount = amountDenarii;
+    let receiverEmail;
+    let receiverCreatorId;
 
     if (!resolvedSenderWalletId) {
       // Resolve sender wallet from JWT identity — always safe, no client-trust
-      const { data: sw } = await supabase.from('wallets').select('id').eq('user_email', user.email).single().catch(() => ({ data: null }));
+      const { data: sw } = await supabase.from('wallets').select('id').eq('user_email', user.email).single();
       if (!sw) return json(404, { error: 'Sender wallet not found' });
       resolvedSenderWalletId = sw.id;
     } else {
       // If caller supplied a wallet ID, verify ownership
-      const { data: sw } = await supabase.from('wallets').select('user_email').eq('id', resolvedSenderWalletId).single().catch(() => ({ data: null }));
+      const { data: sw } = await supabase.from('wallets').select('user_email').eq('id', resolvedSenderWalletId).single();
       if (!sw || sw.user_email !== user.email) return json(403, { error: 'You do not own this wallet' });
     }
 
     if (!resolvedReceiverWalletId && creatorId) {
       // Resolve receiver wallet from creatorId
-      const { data: creator } = await supabase.from('creators').select('user_email, payouts_enabled').eq('id', creatorId).single().catch(() => ({ data: null }));
+      const { data: creator } = await admin.from('creators').select('id, user_email, payouts_enabled').eq('id', creatorId).single();
       if (!creator) return json(404, { error: 'Creator not found' });
       // Gifts are only accepted by monetized creators. Free creators receive
       // tips only (capped separately). Enforced server-side so hiding the gift
@@ -889,22 +908,27 @@ const handlers = {
       // enabled OR an active creator subscription (incl. admin-activated).
       let canReceiveGifts = !!creator.payouts_enabled;
       if (!canReceiveGifts) {
-        const { data: sub } = await supabase
+        const { data: sub } = await admin
           .from('creator_subscriptions')
           .select('status, admin_activated')
           .eq('user_email', creator.user_email)
           .order('created_date', { ascending: false })
           .limit(1)
-          .maybeSingle()
-          .catch(() => ({ data: null }));
+          .maybeSingle();
         canReceiveGifts = sub?.status === 'active' || sub?.admin_activated === true;
       }
       if (!canReceiveGifts) {
         return json(403, { error: 'This creator is not set up to receive gifts. You can send a tip instead.', code: 'GIFTS_DISABLED' });
       }
-      const { data: rw } = await supabase.from('wallets').select('id').eq('user_email', creator.user_email).single().catch(() => ({ data: null }));
+      const { data: rw } = await admin.from('wallets').select('id').eq('user_email', creator.user_email).single();
       if (!rw) return json(404, { error: 'Creator wallet not found' });
       resolvedReceiverWalletId = rw.id;
+      receiverEmail = creator.user_email;
+      receiverCreatorId = creator.id;
+    } else if (resolvedReceiverWalletId) {
+      const { data: wallet } = await admin.from('wallets').select('user_email').eq('id', resolvedReceiverWalletId).single();
+      if (!wallet?.user_email) return json(404, { error: 'Receiver wallet not found' });
+      receiverEmail = wallet.user_email;
     }
 
     if (!resolvedSenderWalletId || !resolvedReceiverWalletId) {
@@ -913,7 +937,7 @@ const handlers = {
 
     // Resolve gift cost if not provided
     if (!resolvedAmount && giftId) {
-      const { data: gift } = await supabase.from('gifts').select('cost_denarii').eq('id', giftId).single().catch(() => ({ data: null }));
+      const { data: gift } = await supabase.from('gifts').select('cost_denarii').eq('id', giftId).single();
       resolvedAmount = (gift?.cost_denarii || 0) * (Number(quantity) || 1);
     }
     if (!resolvedAmount || resolvedAmount <= 0) {
@@ -937,12 +961,15 @@ const handlers = {
         sender_email: user.email,
         receiver_email: receiverEmail || null,
         receiver_creator_id: receiverCreatorId || null,
-        amount_denarii: amountDenarii,
+        amount_denarii: resolvedAmount,
         metadata: { reason: reason || 'gift' },
       })
       .select()
       .single();
-    if (txError) throw txError;
+    if (txError) {
+      console.error('[sendGift] Transfer committed but receipt insert failed:', txError.code || 'unknown');
+      return { success: true, transfer, transaction: null, receiptRecorded: false };
+    }
 
     // Advance any active gift-goal banners on this stream by the gift value.
     if (streamId) {
@@ -953,7 +980,7 @@ const handlers = {
           .eq('stream_id', streamId).eq('kind', 'gift_goal').eq('visible', true);
         for (const g of goals || []) {
           await db2.from('stream_banners')
-            .update({ goal_current: (g.goal_current || 0) + amountDenarii, updated_at: new Date().toISOString() })
+            .update({ goal_current: Number(g.goal_current || 0) + Number(resolvedAmount), updated_at: new Date().toISOString() })
             .eq('id', g.id);
         }
       } catch (e) { console.error('[sendGift] gift goal update failed:', e?.message); }
@@ -1305,9 +1332,13 @@ Return JSON: {"status":"approved"|"warning"|"violation","category":"none"|"sexua
 
   // ─── Stripe: Buy Denarii ─────────────────────────────────────────────────
   async createDenariiCheckout({ supabase, user, params }) {
-    if (!user) return json(401, { error: 'Unauthorized' });
-    const { packageId, denarii, bonus = 0, price, packageName, vipPoints = 0, lottoTickets = 0 } = params || {};
-    if (!packageId || !denarii || !price) return json(400, { error: 'Missing required fields' });
+    if (!user?.id || !user.email) return json(401, { error: 'Unauthorized' });
+    const pack = findDenariiPack(params?.packageId);
+    if (!pack) return json(400, { error: 'Select an available Denarii pack.' });
+    const { data: profile, error: profileError } = await supabase.from('profiles')
+      .select('tos_accepted').eq('id', user.id).maybeSingle();
+    if (profileError) return json(503, { error: 'Could not verify checkout eligibility. Try again later.' });
+    if (!profile?.tos_accepted) return json(403, { error: 'Review and accept the wallet terms before continuing.' });
 
     const stripeKey = process.env.STRIPE_SECRET_KEY;
     if (!stripeKey) return json(500, { error: 'Stripe not configured' });
@@ -1316,33 +1347,7 @@ Return JSON: {"status":"approved"|"warning"|"violation","category":"none"|"sexua
     const stripe = new Stripe(stripeKey);
 
     const origin = process.env.URL || 'https://legion-live.netlify.app';
-    const session = await stripe.checkout.sessions.create({
-      payment_method_types: ['card'],
-      line_items: [{
-        price_data: {
-          currency: 'usd',
-          product_data: {
-            name: packageName || `${Number(denarii).toLocaleString()} Denarii`,
-            description: bonus > 0 ? `${Number(denarii).toLocaleString()} + ${Number(bonus).toLocaleString()} Bonus Denarii` : undefined,
-          },
-          unit_amount: Math.round(Number(price) * 100),
-        },
-        quantity: 1,
-      }],
-      mode: 'payment',
-      customer_email: user.email,
-      success_url: `${origin}/Wallet?session_id={CHECKOUT_SESSION_ID}&success=true`,
-      cancel_url: `${origin}/Wallet?cancelled=true`,
-      metadata: {
-        user_email: user.email,
-        package_id: packageId,
-        denarii_amount: String(denarii),
-        bonus_denarii: String(bonus),
-        vip_points: String(vipPoints),
-        lotto_tickets: String(lottoTickets),
-        purchase_type: 'denarii',
-      },
-    });
+    const session = await stripe.checkout.sessions.create(denariiCheckoutParams(pack, user, origin));
 
     return { sessionId: session.id, url: session.url };
   },
@@ -1462,6 +1467,7 @@ Return JSON: {"status":"approved"|"warning"|"violation","category":"none"|"sexua
   async createCreatorMonetizationCheckout({ supabase, user, params }) {
     if (!user) return json(401, { error: 'Unauthorized' });
     const { plan = 'monthly' } = params || {};
+    if (!['monthly', 'yearly'].includes(plan)) return json(400, { error: 'Select a monthly or yearly plan.' });
 
     const stripeKey = process.env.STRIPE_SECRET_KEY;
     if (!stripeKey) return json(500, { error: 'Stripe not configured' });
@@ -1477,7 +1483,7 @@ Return JSON: {"status":"approved"|"warning"|"violation","category":"none"|"sexua
         price_data: {
           currency: 'usd',
           product_data: { name: `Legion Live Creator — ${plan === 'yearly' ? 'Annual' : 'Monthly'}` },
-          unit_amount: prices[plan] || 999,
+          unit_amount: prices[plan],
           recurring: { interval: plan === 'yearly' ? 'year' : 'month' },
         },
         quantity: 1,
@@ -1912,22 +1918,22 @@ Reply directly and conversationally — no JSON, no preamble, just your response
   },
 
   // ─── Forecast Creator Payouts ────────────────────────────────────────────
-  async forecastCreatorPayouts({ supabase, user, params }) {
-    if (!user) return json(401, { error: 'Unauthorized' });
-    const { data: creator } = await supabase
-      .from('creators')
-      .select('id, total_earnings')
-      .eq('user_email', user.email)
-      .single();
+  async forecastCreatorPayouts({ supabase, user }) {
+    if (!user?.email) return json(401, { error: 'Unauthorized' });
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-    const { data: txns } = await supabase
+    const { data: receipts, count, error } = await supabase
       .from('gift_transactions')
-      .select('amount_denarii, created_at')
+      .select('amount_denarii', { count: 'exact' })
       .eq('receiver_email', user.email)
-      .gte('created_at', thirtyDaysAgo);
-    const total30d = (txns || []).reduce((s, t) => s + (t.amount_denarii || 0), 0);
-    const projected = (total30d / 30) * 30 * 0.01 * 0.5; // denarii → USD → creator cut
-    return { projected_usd: projected.toFixed(2), period_days: 30, total_denarii_30d: total30d };
+      .gte('created_date', thirtyDaysAgo)
+      .limit(1000);
+    if (error) return json(503, { error: 'Gift activity is temporarily unavailable.' });
+    const rows = receipts || [];
+    return {
+      period_days: 30,
+      gift_count: count,
+      total_denarii_30d: count === rows.length ? rows.reduce((sum, row) => sum + Number(row.amount_denarii || 0), 0) : null,
+    };
   },
 
   // ─── Check Payment Status ────────────────────────────────────────────────
@@ -1956,12 +1962,14 @@ Reply directly and conversationally — no JSON, no preamble, just your response
     // Fall back to Stripe
     try {
       const pi = await stripe.paymentIntents.retrieve(paymentIntentId);
+      if (!ownsStripePayment(pi, user)) return json(404, { error: 'Payment not found' });
       const statusMap = { succeeded: 'confirmed', requires_payment_method: 'requires_payment_method', requires_action: 'requires_action', canceled: 'canceled', processing: 'processing' };
       return { status: statusMap[pi.status] || pi.status, stripeStatus: pi.status, clientSecret: pi.status === 'requires_action' ? pi.client_secret : null, amount: pi.amount / 100, currency: pi.currency, lastError: pi.last_payment_error?.message || null };
     } catch (_) {
       // Try as a checkout session ID
       try {
         const session = await stripe.checkout.sessions.retrieve(paymentIntentId);
+        if (!ownsStripePayment(session, user)) return json(404, { error: 'Payment not found' });
         return { status: session.payment_status === 'paid' ? 'confirmed' : session.status, stripeStatus: session.status, paymentStatus: session.payment_status };
       } catch (_) {
         return json(404, { error: 'Payment not found' });
@@ -1982,7 +1990,7 @@ Reply directly and conversationally — no JSON, no preamble, just your response
     const stripe = new Stripe(stripeKey);
 
     const pi = await stripe.paymentIntents.retrieve(paymentIntentId);
-    if (!pi) return json(404, { error: 'Payment not found' });
+    if (!ownsStripePayment(pi, user)) return json(404, { error: 'Payment not found' });
     if (pi.status === 'succeeded') return { success: true, status: 'succeeded', message: 'Already completed' };
 
     if (pi.status === 'requires_payment_method' || pi.status === 'processing') {
@@ -2742,10 +2750,13 @@ export default async (request) => {
 
   try {
     const { functionName, params } = JSON.parse((await request.text()) || '{}');
-    if (!functionName) return json(400, { error: 'functionName is required' });
+    if (typeof functionName !== 'string' || !functionName) return json(400, { error: 'functionName must be a non-empty string' });
 
+    if (!Object.hasOwn(handlers, functionName)) return json(404, { error: `No Netlify route for ${functionName}` });
+    if (paidActionPaused(functionName)) {
+      return json(503, { error: 'Paid features are temporarily unavailable.', code: 'PAID_LAUNCH_PAUSED' });
+    }
     const handler = handlers[functionName];
-    if (!handler) return json(404, { error: `No Netlify route for ${functionName}` });
 
     const supabase = getSupabase(request);
     const admin = getServiceClient();

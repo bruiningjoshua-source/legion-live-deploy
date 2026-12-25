@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AudioLines, CircleHelp, Clock, Database, FlipHorizontal, Headphones, Image, LayoutDashboard, ListVideo, MessageCircle,
   Mic, Music, ScreenShare, Share2, SlidersHorizontal, Sparkles, Sun, UserPlus, Users, Video, Volume2, Wand2, Youtube, ZoomIn,
@@ -41,8 +41,8 @@ function ConnectionMetrics({ viewerCount, peakViewers, includeAudience }) {
 }
 
 export default function RoomToolsSheet({
-  open, onClose, isHost, isModerator, isSignedIn, accountKey, hasCamera, hasMic, hasGuestCamera, settings, saveSetting, broadcast, replay,
-  showChat, toggleChat, showUsers, share, showManagement, showEffects, toggleMirror, mirrored, brightness, setBrightness,
+  open, onClose, initialSection, isHost, isModerator, isSignedIn, accountKey, hasCamera, hasMic, hasGuestCamera, settings, saveSetting, broadcast, replay,
+  showChat, toggleChat, showUsers, share, showManagement, showModeration, showEffects, toggleMirror, mirrored, brightness, setBrightness,
   zoom, setZoom, playbackVolume, setPlaybackVolume, restoreSound, toggleGuestCamera, guestCameraOn,
   showDuration, toggleDuration, sendSupport, viewerCount, peakViewers,
   relayActive, toggleSimulcast,
@@ -57,37 +57,71 @@ export default function RoomToolsSheet({
   const [key, setKey] = useState('');
   const [mixerReady, setMixerReady] = useState(false);
   const [replayTab, setReplayTab] = useState('record');
-  useEffect(() => { setActive(null); setDraft(''); setKey(''); setPlayingVideo(null); }, [accountKey, isHost]);
-  const run = async (work) => {
+  const pending = useRef(false);
+  const sectionVersion = useRef(0);
+  useEffect(() => {
+    sectionVersion.current++;
+    setActive(open ? initialSection ?? null : null);
+    setDraft('');
+    setKey('');
+    setPlayingVideo(null);
+    setMessage('');
+  }, [open, initialSection, accountKey, isHost]);
+  useEffect(() => {
+    sectionVersion.current++;
+    setMixerReady(false);
+    setMicLevel(1);
+    setMusicLevel(0.5);
+  }, [accountKey, hasMic]);
+  const run = async (work, onSuccess) => {
+    if (pending.current) return;
+    pending.current = true;
+    const version = sectionVersion.current;
     setBusy(true);
     setMessage('');
-    try { setMessage(await work() || ''); }
-    catch (error) { setMessage(error.message || 'Could not complete that action.'); }
-    finally { setBusy(false); }
+    try {
+      const result = await work();
+      if (version === sectionVersion.current) {
+        onSuccess?.();
+        if (typeof result === 'string') setMessage(result);
+      }
+    } catch (error) {
+      if (version === sectionVersion.current) setMessage(error?.message || 'Could not complete that action.');
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
   };
-  const close = () => {
-    setActive(null);
-    setMessage('');
-    setPlayingVideo(null);
-    setKey('');
-    onClose();
-  };
+  const close = () => { sectionVersion.current++; onClose(); };
   const launch = (action) => { close(); action(); };
   const visit = (section) => {
+    sectionVersion.current++;
     setDraft(section === 'Topic' ? settings.topic || '' : section === 'Program list' ? settings.program || '' : '');
     setMessage('');
     setActive(section);
     setPlayingVideo(null);
     setKey('');
   };
+  const cameraControlsReady = broadcast.videoReady && !broadcast.screenStream;
+  const joinedVideo = playingVideo && playingVideo.id === settings.youtube_id && playingVideo.startedAt === settings.youtube_started_at;
+  const joinVideo = () => {
+    const startedAt = settings.youtube_started_at;
+    const elapsed = (Date.now() - Date.parse(startedAt)) / 1000;
+    setPlayingVideo(previous => ({
+      id: settings.youtube_id,
+      startedAt,
+      start: Number.isFinite(elapsed) ? Math.max(0, Math.floor(elapsed)) : 0,
+      attempt: (previous?.attempt || 0) + 1,
+    }));
+  };
   const hostTools = isHost ? [
     ...(hasCamera ? [
       [Sparkles, 'Beauty', () => launch(() => showEffects('beauty'))],
       [Wand2, 'Magic', () => launch(() => showEffects('filters'))],
       [Image, 'Backgrounds', () => launch(() => showEffects('background'))],
-      [FlipHorizontal, mirrored ? 'Unmirror broadcast' : 'Mirror broadcast', () => run(toggleMirror), !broadcast.videoReady],
-      [Sun, 'Fill light', () => visit('Fill light')], [ZoomIn, 'Zoom in', () => visit('Zoom in')],
-      [ScreenShare, broadcast.screenStream ? 'Stop sharing' : 'Share screen', () => run(broadcast.toggleScreen), !broadcast.videoReady],
+      [FlipHorizontal, mirrored ? 'Unmirror broadcast' : 'Mirror broadcast', () => run(toggleMirror), !cameraControlsReady],
+      [Sun, 'Fill light', () => visit('Fill light'), !cameraControlsReady], [ZoomIn, 'Zoom in', () => visit('Zoom in'), !cameraControlsReady],
+      [ScreenShare, broadcast.screenStream ? 'Stop sharing' : 'Share screen', () => run(broadcast.toggleScreen), !broadcast.videoReady && !broadcast.screenStream],
     ] : []),
     ...(hasMic ? [
       [Mic, broadcast.micMuted ? 'Unmute mic' : 'Mute mic', () => run(broadcast.toggleMic)],
@@ -99,13 +133,14 @@ export default function RoomToolsSheet({
     [UserPlus, 'Newcomers', () => visit('Newcomers')], [Database, 'Data Center', () => visit('Data Center')],
   ] : [];
   const roomTools = [
-    ...(showUsers ? [[Users, 'Users', () => launch(showUsers)]] : []), [Share2, 'Share link', share],
+    ...(showUsers ? [[Users, 'Users', () => launch(showUsers)]] : []), [Share2, 'Share link', () => run(share)],
     ...(toggleChat ? [[MessageCircle, showChat ? 'Hide chat' : 'Show chat', () => launch(toggleChat)]] : []),
     ...(setPlaybackVolume ? [[Volume2, 'Playback', () => visit('Playback')]] : []),
     ...(hasGuestCamera ? [[Video, guestCameraOn ? 'Turn off my camera' : 'Turn on my camera', () => run(toggleGuestCamera)]] : []),
     ...(!isHost && settings.program ? [[ListVideo, 'Program list', () => visit('Program list')]] : []),
     ...(!isHost && settings.youtube_id ? [[Youtube, 'Watch together', () => visit('YouTube')]] : []),
     ...((isHost || isModerator) && showManagement ? [[LayoutDashboard, 'Management', () => launch(showManagement)]] : []),
+    ...(showModeration ? [[Users, 'Moderate participants', () => launch(showModeration)]] : []),
     [CircleHelp, 'Live Assistance', () => visit('Live Assistance')],
     ...(toggleDuration ? [[Clock, showDuration ? 'Hide live time' : 'Show live time', () => launch(toggleDuration)]] : []),
   ];
@@ -114,9 +149,9 @@ export default function RoomToolsSheet({
     <button key={label} type="button" disabled={disabled || busy} onClick={onClick}
       className={`${button} flex min-h-12 items-center gap-2 text-left`}><Icon aria-hidden="true" className="size-4 shrink-0 text-amber-300" />{label}</button>
   ))}</div>;
-  const slider = (label, value, min, max, step, change, display) => <label className="block space-y-2 text-sm">
+  const slider = (label, value, min, max, step, change, display, disabled) => <label className="block space-y-2 text-sm">
     <span className="flex justify-between"><span>{label}</span><span className="font-mono text-amber-200">{display}</span></span>
-    <input type="range" min={min} max={max} step={step} value={value} onChange={event => change(Number(event.target.value))} className="w-full accent-amber-300" />
+    <input type="range" min={min} max={max} step={step} value={value} disabled={disabled} onChange={event => change(Number(event.target.value))} className="w-full accent-amber-300" />
   </label>;
 
   return (
@@ -126,32 +161,32 @@ export default function RoomToolsSheet({
         <DialogDescription className="text-white/60">{!active && (isHost ? 'Control your broadcast and manage the room.' : 'Manage what you see and hear without changing the broadcast.')}</DialogDescription>
         {active && <button type="button" className="w-fit text-sm text-amber-200" onClick={() => visit(null)}>Back to all tools</button>}
         {!active && <div className="space-y-4">{hostTools.length > 0 && grid(hostTools)}<h3 className="text-sm font-semibold text-white/65">Room and playback</h3>{grid(roomTools)}</div>}
-        {active === 'Fill light' && isHost && hasCamera && slider('Broadcast brightness', brightness, 0.8, 1.8, 0.05, setBrightness, `${Math.round(brightness * 100)}%`)}
-        {active === 'Zoom in' && isHost && hasCamera && slider('Broadcast camera crop', zoom, 1, 2.5, 0.05, setZoom, `${zoom.toFixed(2)}×`)}
+        {active === 'Fill light' && isHost && hasCamera && slider('Broadcast brightness', brightness, 0.8, 1.8, 0.05, setBrightness, `${Math.round(brightness * 100)}%`, !cameraControlsReady)}
+        {active === 'Zoom in' && isHost && hasCamera && slider('Broadcast camera crop', zoom, 1, 2.5, 0.05, setZoom, `${zoom.toFixed(2)}×`, !cameraControlsReady)}
         {active === 'Playback' && setPlaybackVolume && <div className="space-y-4">
           {slider('Volume on this device', playbackVolume, 0, 1, 0.05, setPlaybackVolume, `${Math.round(playbackVolume * 100)}%`)}
-          <button type="button" className={button} onClick={() => run(restoreSound)}>Resume live playback</button>
+          <button type="button" className={button} disabled={busy} onClick={() => run(restoreSound)}>Resume live playback</button>
         </div>}
-        {active === 'Mixer' && isHost && <div className="space-y-4">
-          {!mixerReady ? <button type="button" className={button} disabled={busy} onClick={() => run(async () => { await broadcast.activateMixer(); setMixerReady(true); })}>Enable broadcast mixer</button> : <>
+        {active === 'Mixer' && isHost && hasMic && <div className="space-y-4">
+          {!mixerReady ? <button type="button" className={button} disabled={busy} onClick={() => run(broadcast.activateMixer, () => setMixerReady(true))}>Enable broadcast mixer</button> : <>
             {slider('Microphone', micLevel, 0, 1.5, 0.05, value => { setMicLevel(value); broadcast.changeLevel('mic', value); }, `${Math.round(micLevel * 100)}%`)}
             {slider('Music', musicLevel, 0, 1, 0.05, value => { setMusicLevel(value); broadcast.changeLevel('music', value); }, `${Math.round(musicLevel * 100)}%`)}
           </>}
         </div>}
-        {active === 'Music' && isHost && <div className="space-y-3">
+        {active === 'Music' && isHost && hasMic && <div className="space-y-3">
           <p className="text-sm text-white/65">Play an audio file you have permission to broadcast. Viewers hear it alongside your microphone.</p>
           <input className={input} type="file" aria-label="Broadcast music file" accept="audio/*" disabled={busy} onChange={event => {
             const file = event.target.files?.[0];
             event.target.value = '';
             if (file) run(() => broadcast.playMusic(file));
           }} />
-          {broadcast.musicPlaying && <button type="button" className={button} onClick={broadcast.stopMusic}>Stop music</button>}
+          {broadcast.musicPlaying && <button type="button" className={button} disabled={busy} onClick={() => run(broadcast.stopMusic)}>Stop music</button>}
         </div>}
-        {active === 'Sounds' && isHost && <div className="flex flex-wrap gap-2">
+        {active === 'Sounds' && isHost && hasMic && <div className="flex flex-wrap gap-2">
           {[['Chime', [523, 659, 784]], ['Celebration', [392, 523, 659, 1047]], ['Countdown', [440, 440, 440, 880]]].map(([label, notes]) =>
             <button key={label} type="button" className={button} disabled={busy} onClick={() => run(() => broadcast.playSound(notes))}>{label}</button>)}
         </div>}
-        {active === 'Singing' && isHost && <div className="space-y-3">
+        {active === 'Singing' && isHost && hasMic && <div className="space-y-3">
           <p className="text-sm text-white/65">Enable a vocal preset that cuts low-frequency rumble and gives louder vocals more headroom.</p>
           <button type="button" className={button} disabled={busy} aria-pressed={broadcast.singing} onClick={() => run(broadcast.toggleSinging)}>{broadcast.singing ? 'Restore standard mic' : 'Enable singing preset'}</button>
         </div>}
@@ -184,21 +219,24 @@ export default function RoomToolsSheet({
             </form>}
             {settings.youtube_id && <>
               <div className="flex flex-wrap gap-2">
-                <button type="button" className={button} onClick={() => setPlayingVideo({ id: settings.youtube_id, start: Math.max(0, Math.floor((Date.now() - new Date(settings.youtube_started_at || Date.now()).getTime()) / 1000)) })}>Join playback</button>
-                {isHost && <button type="button" className={button} disabled={busy} onClick={() => run(async () => { await saveSetting('youtube', ''); setPlayingVideo(null); })}>Stop sharing video</button>}
+                <button type="button" className={button} onClick={joinVideo}>{joinedVideo ? 'Rejoin playback' : 'Join playback'}</button>
+                {isHost && <button type="button" className={button} disabled={busy} onClick={() => run(() => saveSetting('youtube', ''), () => setPlayingVideo(null))}>Stop sharing video</button>}
               </div>
-              {playingVideo?.id === settings.youtube_id && <iframe title="Shared YouTube video" className="aspect-video w-full rounded-lg" allow="autoplay; encrypted-media; picture-in-picture" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen src={`https://www.youtube-nocookie.com/embed/${playingVideo.id}?autoplay=1&start=${playingVideo.start}`} />}
+              {joinedVideo && <iframe key={playingVideo.attempt} title="Shared YouTube video" className="aspect-video w-full rounded-lg" allow="autoplay; encrypted-media; picture-in-picture" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen src={`https://www.youtube-nocookie.com/embed/${playingVideo.id}?autoplay=1&start=${playingVideo.start}`} />}
               <p className="text-xs text-white/55">The player joins at the room’s current timestamp. Some videos do not allow embedding.</p>
             </>}
           </section>
           {isHost && <form className="space-y-3 border-t border-white/10 pt-4" autoComplete="off" onSubmit={event => {
             event.preventDefault();
-            run(async () => { try { await toggleSimulcast(key); } finally { setKey(''); } });
+            if (busy) return;
+            const streamKey = key.trim();
+            setKey('');
+            run(() => toggleSimulcast(relayActive ? undefined : streamKey));
           }}>
             <h3 className="font-semibold">Simulcast to your channel</h3>
             <p className="text-sm text-white/65">Use a stream key from YouTube Studio. Once the relay is requested, confirm it is receiving video in YouTube Studio.</p>
-            {!relayActive && <input className={input} type="password" aria-label="YouTube Live stream key" value={key} onChange={event => setKey(event.target.value)} maxLength={100} required />}
-            <button className={button} disabled={busy}>{relayActive ? 'Disconnect YouTube relay' : 'Request YouTube relay'}</button>
+            {!relayActive && <input className={input} type="password" aria-label="YouTube Live stream key" value={key} onChange={event => setKey(event.target.value)} maxLength={100} disabled={busy} required />}
+            <button className={button} disabled={busy || (!relayActive && !key.trim())}>{relayActive ? 'Disconnect YouTube relay' : 'Request YouTube relay'}</button>
             {relayActive && <p role="status" className="text-sm text-amber-200">Relay requested. Check YouTube Studio for ingest status.</p>}
           </form>}
         </div>}
@@ -216,9 +254,9 @@ export default function RoomToolsSheet({
           <p className="text-sm text-white/65">Check your network, confirm camera and microphone permissions in your browser, and reconnect if the feed stalls.</p>
           {isSignedIn ? <form className="space-y-3" onSubmit={event => {
             event.preventDefault();
-            run(async () => { await sendSupport(draft); setDraft(''); return 'Request sent to Legion staff.'; });
+            run(async () => { await sendSupport(draft); return 'Request sent to Legion staff.'; }, () => setDraft(''));
           }}>
-            <textarea className={input} aria-label="Message to Legion support" placeholder="Describe what happened. Do not include passwords or stream keys." value={draft} onChange={event => setDraft(event.target.value)} maxLength={1500} rows={3} required />
+            <textarea className={input} aria-label="Message to Legion support" placeholder="Describe what happened. Do not include passwords or stream keys." value={draft} onChange={event => setDraft(event.target.value)} maxLength={1500} rows={3} disabled={busy} required />
             <button className={button} disabled={busy || !draft.trim()}>Contact Legion support</button>
           </form> : <p className="text-sm text-white/65">Sign in to contact Legion support.</p>}
         </div>}

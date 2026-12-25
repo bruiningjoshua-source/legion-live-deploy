@@ -1,6 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { base44 } from '@/api/base44Client';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
 import { Input } from "@/components/ui/input";
@@ -50,7 +48,6 @@ const PLATFORMS = [
 
 export default function GamingSetup({ onStartStream }) {
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const videoRef = useRef(null);
   
   const [step, setStep] = useState(1);
@@ -74,40 +71,36 @@ export default function GamingSetup({ onStartStream }) {
     connection: 'checking'
   });
 
-  const { data: user } = useQuery({
-    queryKey: ['current-user'],
-    queryFn: () => base44.auth.me()
-  });
-
-  const { data: creator } = useQuery({
-    queryKey: ['my-creator', user?.email],
-    queryFn: async () => {
-      if (!user?.email) return null;
-      const creators = await base44.entities.Creator.filter({ user_email: user.email }, null, 1);
-      return creators[0] || null;
-    },
-    enabled: !!user?.email
-  });
-
-  // Check devices on mount
   useEffect(() => {
-    checkDevices();
-  }, []);
-
-  const checkDevices = async () => {
-    // Check camera
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-      setCameraStream(stream);
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
+    let active = true;
+    let preview;
+    let context;
+    let frame;
+    const checkDevices = async () => {
+      setDeviceStatus(prev => ({ ...prev, connection: navigator.onLine ? 'ready' : 'error' }));
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        if (!active) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
+        preview = stream;
+        setCameraStream(stream);
+        if (videoRef.current) videoRef.current.srcObject = stream;
+        setDeviceStatus(prev => ({ ...prev, camera: 'ready', microphone: 'ready' }));
+      } catch (error) {
+        if (active) {
+          const status = error.name === 'NotAllowedError' ? 'denied' : 'error';
+          setDeviceStatus(prev => ({ ...prev, camera: status, microphone: status }));
+        }
+        return;
       }
-      setDeviceStatus(prev => ({ ...prev, camera: 'ready', microphone: 'ready' }));
-      
-      // Setup audio level monitoring
-      const audioContext = new AudioContext();
-      const analyser = audioContext.createAnalyser();
-      const source = audioContext.createMediaStreamSource(stream);
+
+      const AudioContextClass = globalThis.AudioContext || globalThis.webkitAudioContext;
+      if (!AudioContextClass) return;
+      context = new AudioContextClass();
+      const analyser = context.createAnalyser();
+      const source = context.createMediaStreamSource(preview);
       source.connect(analyser);
       analyser.fftSize = 256;
       
@@ -116,35 +109,25 @@ export default function GamingSetup({ onStartStream }) {
         analyser.getByteFrequencyData(dataArray);
         const avg = dataArray.reduce((a, b) => a + b, 0) / dataArray.length;
         setAudioLevel(avg / 255 * 100);
-        requestAnimationFrame(checkLevel);
+        frame = requestAnimationFrame(checkLevel);
       };
       checkLevel();
-    } catch (error) {
-      setDeviceStatus(prev => ({ 
-        ...prev, 
-        camera: error.name === 'NotAllowedError' ? 'denied' : 'error',
-        microphone: error.name === 'NotAllowedError' ? 'denied' : 'error'
-      }));
-    }
-
-    // Check connection
-    setDeviceStatus(prev => ({ ...prev, connection: navigator.onLine ? 'ready' : 'error' }));
-  };
-
-  useEffect(() => {
-    return () => {
-      if (cameraStream) {
-        cameraStream.getTracks().forEach(track => track.stop());
-      }
     };
-  }, [cameraStream]);
+    checkDevices().catch(() => {});
+    return () => {
+      active = false;
+      cancelAnimationFrame(frame);
+      preview?.getTracks().forEach(track => track.stop());
+      context?.close().catch(() => {});
+    };
+  }, []);
 
   const handleStartStream = () => {
-    if (!streamConfig.title) {
+    if (!streamConfig.title.trim()) {
       toast.error('Please enter a stream title');
       return;
     }
-    if (!streamConfig.game_title) {
+    if (!streamConfig.game_title.trim()) {
       toast.error('Please enter the game you\'re playing');
       return;
     }
@@ -154,10 +137,8 @@ export default function GamingSetup({ onStartStream }) {
       onStartStream(streamConfig);
     } else {
       const params = new URLSearchParams({
-        title: streamConfig.title,
-        game: streamConfig.game_title,
-        category: streamConfig.category,
-        platform: streamConfig.platform
+        title: streamConfig.title.trim(),
+        gameTitle: streamConfig.game_title.trim(),
       });
       navigate(createPageUrl(`GoLive?${params.toString()}`));
     }
@@ -433,9 +414,10 @@ export default function GamingSetup({ onStartStream }) {
                     </div>
                     
                     <div className="space-y-3 mb-6 text-sm text-white/60">
-                      <p>✓ Camera and microphone ready</p>
+                      <p>{deviceStatus.camera === 'ready' && deviceStatus.microphone === 'ready'
+                        ? 'Camera and microphone detected' : 'Camera or microphone not ready'}</p>
                       <p>✓ Stream details configured</p>
-                      <p>✓ Connection stable</p>
+                      <p>{deviceStatus.connection === 'ready' ? 'Browser is online' : 'Browser is offline'}</p>
                     </div>
 
                     <div className="flex justify-between">
@@ -448,7 +430,7 @@ export default function GamingSetup({ onStartStream }) {
                         leftIcon={<Radio className="w-5 h-5" />}
                         size="lg"
                       >
-                        GO LIVE
+                        Continue to studio
                       </PremiumButton>
                     </div>
                   </GlassCard>

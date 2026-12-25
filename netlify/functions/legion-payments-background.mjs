@@ -1,8 +1,8 @@
 /**
- * stripe-webhook.mjs — Netlify function
+ * Shared handler for the Stripe purchase webhooks.
  *
  * Verifies Stripe signature and fulfils purchases:
- *   denarii             → credits wallet (denarii + bonus + vip_points + lotto_tickets)
+ *   denarii             → credits the catalog pack through the currency purchase RPC
  *   tip                 → credits creator wallet, logs tip
  *   fan_club            → creates fan_club_membership row
  *   creator_monetization→ activates creator monetization flag
@@ -10,93 +10,30 @@
  *   ppv_ticket          → creates ppv_ticket row
  *   brand_campaign      → creates live_campaign row
  *
- * All fulfillments are idempotent via the idempotency_keys table.
- *
- * Setup in Stripe Dashboard:
- *   Webhooks → Add endpoint → https://legion-live.netlify.app/.netlify/functions/stripe-webhook
- *   Events: checkout.session.completed, customer.subscription.deleted
+ * Stripe should use the synchronous /api/stripe-webhook endpoint for retryable responses.
  */
 
 import { createClient } from '@supabase/supabase-js';
-
-const SUPABASE_URL             = process.env.SUPABASE_URL;
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
-const STRIPE_SECRET_KEY        = process.env.STRIPE_SECRET_KEY;
-const STRIPE_WEBHOOK_SECRET    = process.env.STRIPE_WEBHOOK_SECRET;
+import { recordCatalogPurchase } from '../lib/denarii-checkout.mjs';
+import { paymentWritesPaused } from '../lib/paid-launch-gate.mjs';
 
 function json(status, body) {
   return { statusCode: status, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
 }
 
-function getAdmin() {
-  return createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
-}
-
 // ── Idempotency guard ─────────────────────────────────────────────────────────
 async function markProcessed(db, key) {
   const { error } = await db.from('idempotency_keys').insert({ key, processed_at: new Date().toISOString() });
-  // unique constraint violation means already processed
-  return !error;
+  if (error && error.code !== '23505') throw new Error('Could not record Stripe event completion.');
 }
 
 async function alreadyProcessed(db, key) {
-  const { data } = await db.from('idempotency_keys').select('key').eq('key', key).limit(1);
+  const { data, error } = await db.from('idempotency_keys').select('key').eq('key', key).limit(1);
+  if (error) throw new Error('Could not check Stripe event completion.');
   return (data?.length ?? 0) > 0;
 }
 
 // ── Fulfilment handlers ───────────────────────────────────────────────────────
-
-async function fulfillDenarii(db, meta, amountPaid, stripePaymentIntent, stripeSessionId) {
-  const { user_email, denarii_amount, bonus_denarii, vip_points, lotto_tickets } = meta;
-  const den   = Number(denarii_amount)  || 0;
-  const bonus = Number(bonus_denarii)   || 0;
-  const vip   = Number(vip_points)      || 0;
-  const lotto = Number(lotto_tickets)   || 0;
-  const total = den + bonus;
-
-  // Get current wallet
-  const { data: wallet, error: wErr } = await db
-    .from('wallets').select('*').eq('user_email', user_email).single();
-
-  if (wErr || !wallet) {
-    // Create wallet if missing (shouldn't happen but safe)
-    await db.from('wallets').insert({
-      user_email, denarii_balance: total, vip_points: vip, lotto_tickets: lotto,
-    });
-  } else {
-    await db.from('wallets').update({
-      denarii_balance: (wallet.denarii_balance || 0) + total,
-      vip_points:      (wallet.vip_points      || 0) + vip,
-      lotto_tickets:   (wallet.lotto_tickets   || 0) + lotto,
-    }).eq('user_email', user_email);
-  }
-
-  // Audit log — related_entity_id stores the Stripe session ID so checkPaymentStatus
-  // and RetryPaymentPanel can correctly match against an in-flight checkout
-  await db.from('wallet_audit_logs').insert({
-    user_email,
-    action:          'purchase',
-    amount_denarii:  total,
-    reason:          `Bought ${den.toLocaleString()} Denarii${bonus > 0 ? ` + ${bonus.toLocaleString()} bonus` : ''}`,
-    related_entity_id: stripeSessionId || stripePaymentIntent || meta.package_id || null,
-  });
-
-  // Currency purchase record (matches actual currency_purchases schema)
-  await db.from('currency_purchases').insert({
-    user_email,
-    package_name:           meta.package_name || meta.package_id || 'Denarii Package',
-    denarii_amount:         den,
-    bonus_denarii:          bonus,
-    amount_usd:             amountPaid / 100,
-    status:                 'completed',
-    stripe_payment_intent:  stripePaymentIntent || null,
-    stripe_session_id:      stripeSessionId || null,
-  }).catch((e) => console.error('[webhook] currency_purchases insert failed:', e.message));
-
-  console.log(`[webhook] Denarii fulfilled: ${total} denarii`);
-}
 
 
 // ─── Platform fee config ─────────────────────────────────────────────────────
@@ -350,102 +287,113 @@ async function handleSubscriptionCancelled(db, subscription) {
   console.log('[webhook] Subscription cancelled');
 }
 
-// ── Main handler ──────────────────────────────────────────────────────────────
+export async function processStripeEvent(db, stripeEvent) {
+  const { type, data } = stripeEvent;
+  const isCheckout = type === 'checkout.session.completed' || type === 'checkout.session.async_payment_succeeded';
+  if (!isCheckout && type !== 'customer.subscription.deleted' && type !== 'invoice.payment_failed') return;
+
+  const session = isCheckout ? data?.object : null;
+  const meta = session?.metadata || {};
+  const purchaseType = meta.purchase_type || meta.subscription_type;
+  if (isCheckout) {
+    if (session?.object !== 'checkout.session' || session.status !== 'complete') {
+      throw new Error('Invalid Stripe checkout object.');
+    }
+    if (session.payment_status !== 'paid') return;
+    if (purchaseType === 'denarii') {
+      await recordCatalogPurchase(db, session);
+      return;
+    }
+    if (type === 'checkout.session.async_payment_succeeded') return;
+
+    const paymentTypes = ['tip', 'ppv_ticket', 'brand_campaign'];
+    const subscriptionTypes = ['fan_club', 'creator_monetization', 'host_subscription', 'brand_subscription'];
+    const isPayment = paymentTypes.includes(purchaseType);
+    const isSubscription = subscriptionTypes.includes(purchaseType);
+    if (!isPayment && !isSubscription) return;
+    if (session.currency !== 'usd' || !Number.isSafeInteger(session.amount_total) || session.amount_total <= 0 ||
+        (isPayment && session.mode !== 'payment') ||
+        (isSubscription && (session.mode !== 'subscription' || typeof session.subscription !== 'string' ||
+          !/^sub_\S+$/.test(session.subscription)))) {
+      throw new Error('Invalid paid Stripe checkout.');
+    }
+  }
+
+  if (typeof stripeEvent.id !== 'string' || !stripeEvent.id) throw new Error('Missing Stripe event ID.');
+  const idempotencyKey = `stripe:${stripeEvent.id}`;
+  if (await alreadyProcessed(db, idempotencyKey)) return { skipped: true };
+
+  switch (type) {
+    case 'checkout.session.completed': {
+      const amountPaid = session.amount_total;
+      const subId = session.subscription;
+      switch (purchaseType) {
+        case 'tip':
+          await fulfillTip(db, meta, amountPaid); break;
+        case 'fan_club':
+          await fulfillFanClub(db, meta, subId); break;
+        case 'creator_monetization':
+          await fulfillCreatorMonetization(db, meta, subId, meta.plan); break;
+        case 'host_subscription':
+          await fulfillHostSubscription(db, meta, subId); break;
+        case 'ppv_ticket':
+          await fulfillPPVTicket(db, meta, amountPaid); break;
+        case 'brand_campaign':
+          await fulfillBrandCampaign(db, meta, amountPaid); break;
+        case 'brand_subscription':
+          await fulfillBrandSubscription(db, meta, subId); break;
+      }
+      break;
+    }
+
+    case 'customer.subscription.deleted': {
+      await handleSubscriptionCancelled(db, data.object);
+      break;
+    }
+
+    case 'invoice.payment_failed': {
+      const subId = data.object.subscription;
+      if (subId) {
+        await db.from('creator_subscriptions').update({ status: 'past_due' })
+          .eq('stripe_subscription_id', subId).catch((error) => console.error('[webhook] insert/update failed:', error?.message));
+        await db.from('fan_club_memberships').update({ status: 'past_due' })
+          .eq('stripe_subscription_id', subId).catch((error) => console.error('[webhook] insert/update failed:', error?.message));
+      }
+      break;
+    }
+  }
+  await markProcessed(db, idempotencyKey);
+}
+
 export const handler = async (event) => {
   if (event.httpMethod !== 'POST') return json(405, { error: 'Method not allowed' });
+  if (paymentWritesPaused()) return json(503, { error: 'Payment processing is temporarily paused' });
 
-  if (!STRIPE_SECRET_KEY)        return json(500, { error: 'Stripe not configured' });
-  if (!STRIPE_WEBHOOK_SECRET)    return json(500, { error: 'Webhook secret not configured' });
-  if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) return json(500, { error: 'Supabase not configured' });
+  const { STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY } = process.env;
+  if (!STRIPE_SECRET_KEY || !STRIPE_WEBHOOK_SECRET || !SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
+    return json(500, { error: 'Payment processing not configured' });
+  }
 
   const { default: Stripe } = await import('stripe');
   const stripe = new Stripe(STRIPE_SECRET_KEY, { apiVersion: '2024-12-18.acacia' });
-
-  // ── Verify Stripe signature ──────────────────────────────────────────────
-  const sig = event.headers['stripe-signature'];
+  const signature = event.headers?.['stripe-signature'];
   let stripeEvent;
   try {
-    stripeEvent = stripe.webhooks.constructEvent(event.body, sig, STRIPE_WEBHOOK_SECRET);
-  } catch (err) {
-    console.error('[webhook] Signature verification failed:', err.message);
-    return json(400, { error: `Webhook signature invalid: ${err.message}` });
-  }
-
-  const db = getAdmin();
-
-  // ── Idempotency: skip already-processed events ───────────────────────────
-  const idempotencyKey = `stripe:${stripeEvent.id}`;
-  if (await alreadyProcessed(db, idempotencyKey)) {
-    console.log(`[webhook] Already processed: ${stripeEvent.id}`);
-    return json(200, { received: true, skipped: true });
+    const body = event.isBase64Encoded ? Buffer.from(event.body || '', 'base64') : event.body;
+    stripeEvent = stripe.webhooks.constructEvent(body, signature, STRIPE_WEBHOOK_SECRET);
+  } catch {
+    console.error('[webhook] Signature verification failed');
+    return json(400, { error: 'Webhook signature invalid' });
   }
 
   try {
-    switch (stripeEvent.type) {
-
-      case 'checkout.session.completed': {
-        const session = stripeEvent.data.object;
-        if (session.payment_status !== 'paid' && session.mode !== 'subscription') break;
-
-        const meta          = session.metadata || {};
-        const purchaseType  = meta.purchase_type || meta.subscription_type;
-        const amountPaid    = session.amount_total || 0;
-        const subId         = session.subscription || null;
-
-        console.log(`[webhook] checkout.session.completed: type=${purchaseType}`);
-
-        switch (purchaseType) {
-          case 'denarii':
-            await fulfillDenarii(db, meta, amountPaid, session.payment_intent, session.id); break;
-          case 'tip':
-            await fulfillTip(db, meta, amountPaid); break;
-          case 'fan_club':
-            await fulfillFanClub(db, meta, subId); break;
-          case 'creator_monetization':
-            await fulfillCreatorMonetization(db, meta, subId, meta.plan); break;
-          case 'host_subscription':
-            await fulfillHostSubscription(db, meta, subId); break;
-          case 'ppv_ticket':
-            await fulfillPPVTicket(db, meta, amountPaid); break;
-          case 'brand_campaign':
-            await fulfillBrandCampaign(db, meta, amountPaid); break;
-          case 'brand_subscription':
-            await fulfillBrandSubscription(db, meta, subId); break;
-          default:
-            console.warn(`[webhook] Unknown purchase_type: ${purchaseType}`);
-        }
-        break;
-      }
-
-      case 'customer.subscription.deleted': {
-        await handleSubscriptionCancelled(db, stripeEvent.data.object);
-        break;
-      }
-
-      case 'invoice.payment_failed': {
-        // Mark subscription as past_due
-        const invoice = stripeEvent.data.object;
-        const subId   = invoice.subscription;
-        if (subId) {
-          await db.from('creator_subscriptions').update({ status: 'past_due' })
-            .eq('stripe_subscription_id', subId).catch((e) => console.error('[webhook] insert/update failed:', e?.message));
-          await db.from('fan_club_memberships').update({ status: 'past_due' })
-            .eq('stripe_subscription_id', subId).catch((e) => console.error('[webhook] insert/update failed:', e?.message));
-        }
-        break;
-      }
-
-      default:
-        console.log(`[webhook] Unhandled event type: ${stripeEvent.type}`);
-    }
-
-    // Mark as processed only after successful fulfillment
-    await markProcessed(db, idempotencyKey);
-    return json(200, { received: true });
-
-  } catch (err) {
-    console.error('[webhook] Fulfillment error:', err);
-    // Return 500 so Stripe retries (it retries failed webhooks for 3 days)
-    return json(500, { error: 'Fulfillment failed', details: err.message });
+    const db = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+    const result = await processStripeEvent(db, stripeEvent);
+    return json(200, { received: true, ...result });
+  } catch (error) {
+    console.error('[webhook] Fulfillment failed', error.name);
+    return json(500, { error: 'Fulfillment failed' });
   }
 };

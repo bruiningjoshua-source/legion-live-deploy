@@ -15,6 +15,7 @@ import {
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -23,13 +24,22 @@ import {
   Camera, 
   Crown, 
   Link as LinkIcon,
-  ImagePlus,
   MapPin,
   Send,
   Trash2
 } from 'lucide-react';
 import { toast } from 'sonner';
 import formatCount from '@/components/shared/FormatCount';
+import { prepareProfilePhoto, ProfileCover, ProfileCoverPicker, ProfileGallery } from '@/components/profile/ProfileMedia';
+import { useProfileMedia } from '@/components/profile/useProfileMedia';
+import { useAuth } from '@/lib/supabase/SupabaseAuthContext';
+
+const postAudiences = {
+  public: { label: 'Public', description: 'Anyone who visits your creator profile.' },
+  followers: { label: 'Followers', description: 'People who follow your creator profile.' },
+  subscribers: { label: 'Subscribers', description: 'People with an active subscription.' },
+};
+const postLimit = 2000;
 
 const categories = [
   { value: 'gaming', label: 'Gaming' },
@@ -50,14 +60,8 @@ export default function Profile() {
   const [editData, setEditData] = useState({});
   const [postBody, setPostBody] = useState('');
   const [postVisibility, setPostVisibility] = useState('public');
-  const [uploadingGallery, setUploadingGallery] = useState(false);
 
-  const { data: user } = useQuery({
-    queryKey: ['current-user'],
-    queryFn: () => base44.auth.me(),
-    staleTime: 5 * 60 * 1000,
-    refetchOnWindowFocus: false
-  });
+  const { user } = useAuth();
 
   const { data: creator, isLoading } = useQuery({
     queryKey: ['my-creator', user?.email],
@@ -70,6 +74,7 @@ export default function Profile() {
     staleTime: 2 * 60 * 1000,
     refetchOnWindowFocus: false
   });
+  const media = useProfileMedia(creator?.id);
 
   const { data: pastStreams = [] } = useQuery({
     queryKey: ['my-past-streams', creator?.id],
@@ -82,14 +87,6 @@ export default function Profile() {
   const { data: myVideos = [] } = useQuery({
     queryKey: ['my-videos', creator?.id],
     queryFn: () => base44.entities.VlogVideo.filter({ creator_id: creator.id }, '-created_date', 50),
-    enabled: !!creator?.id,
-    staleTime: 5 * 60 * 1000,
-    refetchOnWindowFocus: false
-  });
-
-  const { data: followers = [] } = useQuery({
-    queryKey: ['my-followers', creator?.id],
-    queryFn: () => base44.entities.Follow.filter({ following_creator_id: creator.id }, '-created_date', 100),
     enabled: !!creator?.id,
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false
@@ -115,9 +112,11 @@ export default function Profile() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['my-creator'] });
+      queryClient.invalidateQueries({ queryKey: ['creator', creator?.id] });
       setIsEditing(false);
       toast.success('Profile updated');
-    }
+    },
+    onError: () => toast.error('Could not save your profile. Please try again.'),
   });
 
   const handleEdit = () => {
@@ -137,73 +136,45 @@ export default function Profile() {
   };
 
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
-  const [uploadingBanner, setUploadingBanner] = useState(false);
 
   const handleAvatarUpload = async (e) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) { toast.error('Please choose an image'); return; }
+    e.target.value = '';
+    if (!file || !creator || uploadingAvatar) return;
     setUploadingAvatar(true);
     try {
-      const result = await base44.integrations.Core.UploadFile({ file });
-      if (!result?.file_url) throw new Error('No URL returned');
-      updateMutation.mutate({ avatar_url: result.file_url });
+      const image = await prepareProfilePhoto(file);
+      const result = await base44.integrations.Core.UploadFile({ file: new File([image], 'avatar.jpg', { type: image.type }) });
+      if (!result?.file_url) throw new Error('Upload did not return an image.');
+      await base44.entities.Creator.update(creator.id, { avatar_url: result.file_url });
+      queryClient.invalidateQueries({ queryKey: ['my-creator'] });
+      queryClient.invalidateQueries({ queryKey: ['creator', creator.id] });
       toast.success('Profile picture updated');
-    } catch (err) {
-      toast.error(`Upload failed: ${err.message}`);
+    } catch {
+      toast.error('Could not update your profile picture. Try a JPEG, PNG, or WebP under 12 MiB.');
     } finally {
       setUploadingAvatar(false);
     }
   };
 
-  const handleBannerUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) { toast.error('Please choose an image'); return; }
-    setUploadingBanner(true);
-    try {
-      const result = await base44.integrations.Core.UploadFile({ file });
-      if (!result?.file_url) throw new Error('No URL returned');
-      updateMutation.mutate({ banner_url: result.file_url });
-      toast.success('Banner updated');
-    } catch (err) {
-      toast.error(`Upload failed: ${err.message}`);
-    } finally {
-      setUploadingBanner(false);
-    }
-  };
-
-  const handleGalleryUpload = async (e) => {
-    const files = Array.from(e.target.files || []).filter(file => file.type.startsWith('image/'));
-    const availableSlots = 6 - (creator?.gallery_urls?.length || 0);
-    if (!files.length) return;
-    if (availableSlots <= 0) { toast.error('Your profile gallery can contain up to 6 photos.'); return; }
-    setUploadingGallery(true);
-    try {
-      const uploads = await Promise.all(files.slice(0, availableSlots).map(file => base44.integrations.Core.UploadFile({ file })));
-      const gallery_urls = [...(creator?.gallery_urls || []), ...uploads.map(upload => upload.file_url)];
-      await updateMutation.mutateAsync({ gallery_urls });
-      toast.success(`${uploads.length} photo${uploads.length === 1 ? '' : 's'} added to your gallery.`);
-    } catch (err) {
-      toast.error(`Gallery upload failed: ${err.message}`);
-    } finally {
-      setUploadingGallery(false);
-      e.target.value = '';
-    }
-  };
+  const refreshPosts = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['profile-posts', creator?.id] }),
+    queryClient.invalidateQueries({ queryKey: ['creator-profile-posts', creator?.id] }),
+  ]);
 
   const createPostMutation = useMutation({
-    mutationFn: () => base44.entities.ProfilePost.create({ creator_id: creator.id, body: postBody.trim(), visibility: postVisibility }),
+    mutationFn: (post) => base44.entities.ProfilePost.create(post),
     onSuccess: () => {
       setPostBody('');
-      queryClient.invalidateQueries({ queryKey: ['profile-posts', creator?.id] });
+      refreshPosts();
       toast.success('Post published');
     },
   });
 
   const deletePostMutation = useMutation({
     mutationFn: (id) => base44.entities.ProfilePost.delete(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['profile-posts', creator?.id] }),
+    onSuccess: refreshPosts,
+    onError: () => toast.error('Could not delete the post. Please try again.'),
   });
 
   return (
@@ -212,11 +183,10 @@ export default function Profile() {
         {/* ── Profile Header ── */}
         <div className="ll-card overflow-hidden mb-5">
           {/* Banner */}
-          <div className="h-32 relative overflow-hidden bg-[#24211b]">
-            {creator?.banner_url && <img src={creator.banner_url} alt="" className="absolute inset-0 h-full w-full object-cover" />}
-            <div className="absolute inset-0 bg-black/35" />
+          <div className="relative h-36 overflow-hidden bg-[#24211b] sm:h-48">
+            <ProfileCover banner={creator?.banner_url} coverStyle={media.data?.coverStyle} customCover={media.data?.cover} />
             {/* Edit button */}
-            <button onClick={handleEdit}
+            <button onClick={handleEdit} disabled={!user || isLoading}
               className="absolute top-3 right-3 flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold ll-interactive bg-[#171719] border border-white/[0.15] text-white hover:bg-[#222225]">
               <Edit className="w-3 h-3" /> Edit
             </button>
@@ -236,11 +206,12 @@ export default function Profile() {
                     </div>
                   )}
                 </div>
-                <label className="absolute -bottom-1 -right-1 w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer ll-interactive"
-                  style={{ background:'#f5a623' }}>
-                  <Camera className="w-3.5 h-3.5 text-black" />
-                  <input type="file" accept="image/*" className="hidden" onChange={handleAvatarUpload} />
-                </label>
+                {creator && <label className="absolute -bottom-1 -right-1 flex size-8 cursor-pointer items-center justify-center rounded-lg bg-amber-400 focus-within:ring-2 focus-within:ring-white focus-within:ring-offset-2">
+                  <Camera aria-hidden="true" className="w-3.5 h-3.5 text-black" />
+                  <span className="sr-only">Change profile picture</span>
+                  <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={handleAvatarUpload} disabled={uploadingAvatar} />
+                </label>}
+                <span role="status" className="sr-only">{uploadingAvatar ? 'Updating profile picture…' : ''}</span>
               </div>
               {creator?.is_verified && <span className="mb-1 text-xs font-semibold text-amber-300">Verified creator</span>}
             </div>
@@ -282,45 +253,44 @@ export default function Profile() {
                 </div>
               ))}
             </div>
+            {media.data && creator && <ProfileCoverPicker key={creator.id} creatorId={creator.id} selected={media.data.coverStyle} cover={media.data.cover} />}
           </div>
         </div>
 
-        <section className="ll-card mb-5 p-4">
-          <div className="mb-3 flex items-center justify-between">
-            <div>
-              <h2 className="ll-section-title">Profile gallery</h2>
-              <p className="text-white/40 text-xs mt-1">Share up to 6 photos that represent your work and community.</p>
-            </div>
-            <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-white/15 px-3 text-xs font-semibold text-white hover:bg-white/[0.06]">
-              <ImagePlus className="w-4 h-4" /> {uploadingGallery ? 'Uploading' : 'Add photos'}
-              <input type="file" accept="image/*" multiple className="hidden" onChange={handleGalleryUpload} disabled={uploadingGallery} />
-            </label>
-          </div>
-          {(creator?.gallery_urls || []).length ? (
-            <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-              {creator.gallery_urls.map((url, index) => <img key={url} src={url} alt={`Profile gallery image ${index + 1}`} className="aspect-square w-full rounded-md object-cover" />)}
-            </div>
-          ) : <p className="py-5 text-sm text-white/35">Add photos to give your profile a more complete public identity.</p>}
-        </section>
+        <ProfileGallery key={creator?.id ?? 'new-creator'} creatorId={creator?.id} media={media} editable />
 
         <section className="ll-card mb-5 p-4">
           <h2 className="ll-section-title">Updates</h2>
-          <div className="mt-3 rounded-lg border border-white/[0.10] bg-[#101011] p-3">
-            <textarea value={postBody} onChange={event => setPostBody(event.target.value)} maxLength={2000} rows={3} placeholder="Share an update with your audience" className="w-full resize-none bg-transparent text-sm text-white outline-none placeholder:text-white/30" />
-            <div className="mt-3 flex items-center justify-between border-t border-white/[0.08] pt-3">
-              <select value={postVisibility} onChange={event => setPostVisibility(event.target.value)} className="bg-[#171719] text-xs text-white/70 outline-none">
-                <option value="public">Public</option>
-                <option value="followers">Followers</option>
-                <option value="subscribers">Subscribers</option>
-              </select>
-              <button onClick={() => createPostMutation.mutate()} disabled={!postBody.trim() || createPostMutation.isPending} className="inline-flex items-center gap-2 rounded-lg bg-[#e1a33a] px-3 py-2 text-xs font-bold text-black disabled:opacity-40">
-                <Send className="w-3.5 h-3.5" /> Post
-              </button>
-            </div>
-          </div>
+          <form className="mt-3 rounded-lg border border-white/15 bg-[#101011] p-3" onSubmit={event => {
+            event.preventDefault();
+            if (!creator || !postBody.trim() || createPostMutation.isPending) return;
+            createPostMutation.mutate({ creator_id: creator.id, body: postBody.trim(), visibility: postVisibility });
+          }}>
+            <fieldset disabled={!creator || createPostMutation.isPending} className="space-y-3">
+              <div className="flex justify-between gap-2">
+                <Label htmlFor="profile-post-body" className="text-white">Write an update</Label>
+                <span id="profile-post-count" className="text-xs tabular-nums text-white/70">{postBody.length} / {postLimit}</span>
+              </div>
+              <Textarea id="profile-post-body" aria-describedby="profile-post-count" value={postBody} onChange={event => setPostBody(event.target.value)} maxLength={postLimit} rows={3} placeholder="Share a milestone, a schedule change, or what’s next" className="border-white/15 bg-white/5 text-white placeholder:text-white/50" />
+              <div className="flex flex-wrap items-end justify-between gap-3 border-t border-white/10 pt-3">
+                <div>
+                  <Label htmlFor="profile-post-audience" className="mr-2 text-xs text-white/80">Audience</Label>
+                  <select id="profile-post-audience" aria-describedby="profile-post-audience-hint" value={postVisibility} onChange={event => setPostVisibility(event.target.value)} className="rounded border border-white/20 bg-[#171719] px-2 py-1.5 text-xs text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-300">
+                    {Object.entries(postAudiences).map(([value, audience]) => <option key={value} value={value}>{audience.label}</option>)}
+                  </select>
+                  <p id="profile-post-audience-hint" className="mt-1 text-xs text-white/65">{postAudiences[postVisibility].description}</p>
+                </div>
+                <Button type="submit" disabled={!postBody.trim()} className="gap-2 bg-amber-300 font-bold text-black hover:bg-amber-200">
+                  <Send aria-hidden="true" className="w-3.5 h-3.5" /> {createPostMutation.isPending ? 'Publishing…' : 'Publish update'}
+                </Button>
+              </div>
+            </fieldset>
+            {!creator && <p className="mt-2 text-sm text-white/70">Save your creator profile before publishing an update.</p>}
+            {createPostMutation.isError && <p role="alert" className="mt-2 text-sm text-rose-300">Could not publish your update. Your draft is still here.</p>}
+          </form>
           <div className="mt-4 space-y-2">
             {profilePosts.map(post => <article key={post.id} className="rounded-lg border border-white/[0.08] bg-[#101011] p-3">
-              <div className="flex items-center justify-between gap-3"><p className="text-xs text-white/35">{new Date(post.created_date).toLocaleDateString()}</p><button onClick={() => deletePostMutation.mutate(post.id)} aria-label="Delete post" title="Delete post" className="text-white/35 hover:text-red-400"><Trash2 className="w-4 h-4" /></button></div>
+              <div className="flex items-center justify-between gap-3"><p className="text-xs text-white/65">{new Date(post.created_date).toLocaleDateString()} · {postAudiences[post.visibility]?.label ?? 'Public'}</p><button disabled={deletePostMutation.isPending} onClick={() => deletePostMutation.mutate(post.id)} aria-label="Delete post" title="Delete post" className="text-white/60 hover:text-red-400 disabled:opacity-40"><Trash2 className="w-4 h-4" /></button></div>
               <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-white/85">{post.body}</p>
             </article>)}
             {!profilePosts.length && <p className="py-4 text-sm text-white/35">Your updates will appear here.</p>}
@@ -332,6 +302,7 @@ export default function Profile() {
           <DialogContent className="bg-[#131316]/98 backdrop-blur-2xl border-white/[0.1] max-w-lg">
             <DialogHeader>
               <DialogTitle className="text-white">Edit Profile</DialogTitle>
+              <DialogDescription>Update the details shown on your creator profile.</DialogDescription>
             </DialogHeader>
             <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
               <div>

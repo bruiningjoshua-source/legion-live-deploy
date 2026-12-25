@@ -14,9 +14,14 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from 'sonner';
 import AmphitheatreSidebar from '@/components/amphitheatre/AmphitheatreSidebar';
+import { Link, useNavigate } from 'react-router-dom';
+import { createPageUrl } from '@/utils';
+
+const playlistUrl = id => `${createPageUrl('PlaylistView')}?${new URLSearchParams({ id })}`;
 
 export default function Playlists() {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [showCreate, setShowCreate] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
 
@@ -26,11 +31,11 @@ export default function Playlists() {
     staleTime: 5 * 60 * 1000
   });
 
-  const { data: playlists = [], isLoading } = useQuery({
+  const { data: playlists = [], isLoading, isError } = useQuery({
     queryKey: ['playlists', user?.email],
     queryFn: async () => {
       if (!user?.email) return [];
-      const results = await base44.entities.Playlist.filter({ user_email: user.email }, '-created_date', 100);
+      const results = await base44.entities.Playlist.filter({ creator_id: user.email }, '-created_date', 100);
       return results || [];
     },
     enabled: !!user?.email,
@@ -39,17 +44,19 @@ export default function Playlists() {
 
   const createMutation = useMutation({
     mutationFn: (name) => base44.entities.Playlist.create({
-      user_email: user.email,
-      name: name,
+      creator_id: user.email,
+      title: name,
       description: '',
       is_public: false
     }),
-    onSuccess: () => {
+    onSuccess: (playlist) => {
       queryClient.invalidateQueries({ queryKey: ['playlists'] });
       setNewPlaylistName('');
       setShowCreate(false);
       toast.success('Playlist created');
-    }
+      navigate(playlistUrl(playlist.id));
+    },
+    onError: () => toast.error('Could not create the playlist'),
   });
 
   if (isLoading) {
@@ -74,7 +81,7 @@ export default function Playlists() {
           </div>
           <Dialog open={showCreate} onOpenChange={setShowCreate}>
             <DialogTrigger asChild>
-              <Button className="bg-amber-600 hover:bg-amber-700">
+              <Button disabled={!user?.email} className="bg-amber-600 hover:bg-amber-700">
                 <Plus className="w-4 h-4 mr-2" />
                 New Playlist
               </Button>
@@ -83,7 +90,10 @@ export default function Playlists() {
               <DialogHeader>
                 <DialogTitle className="text-white">Create Playlist</DialogTitle>
               </DialogHeader>
-              <div className="space-y-4">
+              <form className="space-y-4" onSubmit={event => {
+                event.preventDefault();
+                if (user?.email && newPlaylistName.trim() && !createMutation.isPending) createMutation.mutate(newPlaylistName.trim());
+              }}>
                 <Input
                   value={newPlaylistName}
                   onChange={(e) => setNewPlaylistName(e.target.value)}
@@ -92,37 +102,39 @@ export default function Playlists() {
                   autoFocus
                 />
                 <Button
-                  onClick={() => createMutation.mutate(newPlaylistName)}
-                  disabled={!newPlaylistName || createMutation.isPending}
+                  type="submit"
+                  disabled={!user?.email || !newPlaylistName.trim() || createMutation.isPending}
                   className="w-full bg-amber-600 hover:bg-amber-700"
                 >
                   Create
                 </Button>
-              </div>
+              </form>
             </DialogContent>
           </Dialog>
         </div>
 
-        {playlists.length > 0 ? (
+        {isError ? <p role="alert" className="text-red-400">Could not load playlists.</p> : playlists.length > 0 ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {playlists.map((playlist) => (
-              <Card key={playlist.id} className="bg-stone-800/30 border-stone-700 hover:border-amber-600/30 cursor-pointer transition-colors">
+              <Link key={playlist.id} to={playlistUrl(playlist.id)}>
+              <Card className="bg-stone-800/30 border-stone-700 hover:border-amber-600/30 transition-colors">
                 <CardContent className="p-6">
                   <div className="w-full aspect-video bg-stone-900 rounded-lg mb-4 flex items-center justify-center">
                     <span className="text-4xl">📋</span>
                   </div>
-                  <h3 className="text-white font-medium mb-2">{playlist.name}</h3>
-                  <p className="text-stone-400 text-sm">{playlist.video_count || 0} videos</p>
+                  <h3 className="text-white font-medium mb-2">{playlist.title}</h3>
+                  <p className="text-stone-400 text-sm">{playlist.track_count || 0} tracks</p>
                 </CardContent>
               </Card>
+              </Link>
             ))}
           </div>
         ) : (
           <Card className="bg-stone-800/30 border-amber-600/20">
             <CardContent className="py-12 text-center">
               <p className="text-amber-400/70 mb-4">No playlists yet</p>
-              <p className="text-stone-400 text-sm mb-6">Create a playlist to organize your videos</p>
-              <Button className="bg-amber-600 hover:bg-amber-700">
+              <p className="text-stone-400 text-sm mb-6">{user ? 'Create a playlist to organize your music' : 'Sign in to create playlists'}</p>
+              <Button onClick={() => setShowCreate(true)} disabled={!user?.email} className="bg-amber-600 hover:bg-amber-700">
                 <Plus className="w-4 h-4 mr-2" />
                 Create Playlist
               </Button>

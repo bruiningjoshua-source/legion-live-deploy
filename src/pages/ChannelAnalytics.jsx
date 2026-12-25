@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import { base44 } from '@/api/base44Client';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { createPageUrl } from '@/utils';
 import { motion } from 'framer-motion';
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { ArrowLeft, TrendingUp, Users, Eye, DollarSign, Zap, Crown } from 'lucide-react';
-
-const COLORS = ["#f5a623","#e63946","#8b5cf6","#10b981","#3b82f6","#ec4899"];
+import HostDashboardState from '@/components/shared/HostDashboardState';
 
 function StatCard({ icon: Icon, label, value, sub, color = "#f5a623" }) {
   return (
@@ -41,32 +41,35 @@ const CustomTooltip = ({ active, payload, label }) => {
 };
 
 export default function ChannelAnalytics() {
-  const navigate = useNavigate();
-  const [period, setPeriod] = useState('7d');
-
-  const { data: creator } = useQuery({
-    queryKey: ['my-creator'],
-    queryFn: async () => {
-      const me = await base44.auth.me();
-      const creators = await base44.entities.Creator.filter({ user_email: me.email }, null, 1);
-      return creators[0] || null;
-    },
+  const [period, setPeriod] = useState(7);
+  const { data: user, isPending: userPending, isError: userError, refetch: refetchUser } = useQuery({
+    queryKey: ['current-user'],
+    queryFn: () => base44.auth.me(),
   });
 
-  const { data: streams = [] } = useQuery({
-    queryKey: ['creator-streams', creator?.id, period],
+  const { data: creator, isLoading: creatorLoading, isError: creatorError, refetch: refetchCreator } = useQuery({
+    queryKey: ['my-creator', user?.email],
+    queryFn: async () => {
+      const creators = await base44.entities.Creator.filter({ user_email: user.email }, null, 1);
+      return creators[0] || null;
+    },
+    enabled: !!user?.email,
+  });
+
+  const { data: recentStreams = [], isLoading: streamsLoading, isError: streamsError, refetch: refetchStreams } = useQuery({
+    queryKey: ['channel-analytics-streams', creator?.id],
     queryFn: () => base44.entities.Stream.filter(
       { creator_id: creator?.id, platform_type: "legion_live" },
       '-created_date',
-      period === "7d" ? 7 : period === "30d" ? 30 : 90
+      90
     ),
     enabled: !!creator?.id,
   });
 
-  const { data: giftTxns = [] } = useQuery({
-    queryKey: ['creator-gifts', creator?.id, period],
+  const { data: recentGifts = [], isLoading: giftsLoading, isError: giftsError, refetch: refetchGifts } = useQuery({
+    queryKey: ['channel-analytics-gifts', creator?.id],
     queryFn: () => base44.entities.GiftTransaction.filter(
-      { creator_id: creator?.id },
+      { receiver_creator_id: creator.id },
       '-created_date',
       200
     ),
@@ -74,19 +77,18 @@ export default function ChannelAnalytics() {
   });
 
   // ── Derived metrics ──────────────────────────────────────────────────
-  const totalEarnings   = giftTxns.reduce((s, t) => s + (t.creator_cut_denarii || 0), 0);
-  const totalViewers    = streams.reduce((s, st) => s + (st.viewer_count || 0), 0);
-  const avgViewers      = streams.length ? Math.round(totalViewers / streams.length) : 0;
-  const totalStreams     = streams.length;
-  const peakViewers     = Math.max(...streams.map(s => s.viewer_count || 0), 0);
+  const cutoff = Date.now() - period * 86400000;
+  const streams = recentStreams.filter(stream => Date.parse(stream.created_date) >= cutoff);
+  const giftTxns = recentGifts.filter(gift => Date.parse(gift.created_date) >= cutoff);
+  const totalGiftValue = giftTxns.reduce((sum, gift) => sum + Number(gift.amount_denarii || 0), 0);
+  const peakViewers = Math.max(...streams.map(stream => stream.peak_viewers || stream.viewer_count || 0), 0);
 
   // Earnings per stream chart data
   const earningsData = streams.slice(0, 14).reverse().map((s, i) => ({
     name:     `S${i + 1}`,
     earnings: giftTxns
       .filter(t => t.stream_id === s.id)
-      .reduce((sum, t) => sum + (t.creator_cut_denarii || 0), 0),
-    viewers:  s.viewer_count || 0,
+      .reduce((sum, gift) => sum + Number(gift.amount_denarii || 0), 0),
   }));
 
   // Gift by hour of day (24-hour heatmap)
@@ -100,7 +102,7 @@ export default function ChannelAnalytics() {
   giftTxns.forEach(t => {
     if (!t.sender_email) return;
     gifterMap[t.sender_email] = (gifterMap[t.sender_email] || { name: t.sender_name || t.sender_email, total: 0 });
-    gifterMap[t.sender_email].total += t.amount_denarii || 0;
+    gifterMap[t.sender_email].total += Number(t.amount_denarii || 0);
   });
   const topGifters = Object.values(gifterMap).sort((a, b) => b.total - a.total).slice(0, 5);
 
@@ -113,9 +115,9 @@ export default function ChannelAnalytics() {
       {/* Header */}
       <div className="sticky top-0 z-30 px-4 py-3" style={{ background: "rgba(5,5,8,0.92)", backdropFilter: "blur(20px)", borderBottom: "1px solid rgba(255,255,255,0.06)" }}>
         <div className="flex items-center gap-3">
-          <button onClick={() => navigate(-1)} className="w-9 h-9 rounded-xl bg-white/[0.06] flex items-center justify-center">
+          <Link to={createPageUrl('CreatorAnalytics')} aria-label="Creator Analytics" className="w-9 h-9 rounded-xl bg-white/[0.06] flex items-center justify-center">
             <ArrowLeft className="w-4 h-4 text-white/70" />
-          </button>
+          </Link>
           <div>
             <h1 className="text-white font-black text-lg leading-none" style={{ fontFamily: "Syne, sans-serif" }}>Channel Analytics</h1>
             <p className="text-[11px] mt-0.5" style={{ color: "rgba(255,255,255,0.40)" }}>{creator?.display_name || "Your channel"}</p>
@@ -124,35 +126,52 @@ export default function ChannelAnalytics() {
       </div>
 
       <div className="px-4 pt-5 space-y-6">
-
+        {userPending || creatorLoading || streamsLoading || giftsLoading ? <HostDashboardState message="Loading Channel Analytics…" /> : userError ? (
+          <HostDashboardState message="Could not load your account." onRetry={() => refetchUser()} />
+        ) : !user ? (
+          <button className="ll-btn ll-btn-primary" onClick={() => base44.auth.redirectToLogin()}>Sign in to view Channel Analytics</button>
+        ) : creatorError ? (
+          <HostDashboardState message="Could not load your channel." onRetry={() => refetchCreator()} />
+        ) : !creator ? (
+          <Link className="ll-btn ll-btn-primary" to={createPageUrl('CreatorOnboarding')}>Set up a channel to view analytics</Link>
+        ) : <>
         {/* Period selector */}
         <div className="flex gap-2">
-          {[["7d","7 Days"],["30d","30 Days"],["90d","90 Days"]].map(([val, label]) => (
-            <button key={val} onClick={() => setPeriod(val)}
+          {[7, 30, 90].map(days => (
+            <button key={days} onClick={() => setPeriod(days)} aria-pressed={period === days}
               className="px-4 py-2 rounded-full text-xs font-semibold transition-all"
               style={{
-                background:   period === val ? "#f5a623" : "rgba(255,255,255,0.06)",
-                color:        period === val ? "#000" : "rgba(255,255,255,0.55)",
-                boxShadow:    period === val ? "0 0 12px rgba(245,166,35,0.30)" : "none",
+                background:   period === days ? "#f5a623" : "rgba(255,255,255,0.06)",
+                color:        period === days ? "#000" : "rgba(255,255,255,0.55)",
+                boxShadow:    period === days ? "0 0 12px rgba(245,166,35,0.30)" : "none",
               }}
             >
-              {label}
+              {days} days
             </button>
           ))}
         </div>
+        {streamsError || giftsError ? (
+          <HostDashboardState message="Could not load channel activity." onRetry={() => {
+            if (streamsError) refetchStreams();
+            if (giftsError) refetchGifts();
+          }} />
+        ) : !streams.length && !giftTxns.length ? (
+          <p className="ll-panel p-6 text-center text-white/70">No streams or gifts recorded in the last {period} days.</p>
+        ) : <>
+        <p className="text-xs text-white/60">Based on your latest 90 streams and 200 gifts. Gift values show Denarii sent, not payouts.</p>
 
         {/* Stat cards */}
         <div className="grid grid-cols-2 gap-3">
-          <StatCard icon={DollarSign} label="Denarii Earned"  value={totalEarnings.toLocaleString() + " ◆"} sub="Creator cut"      color="#f5a623" />
-          <StatCard icon={Eye}        label="Total Viewers"   value={totalViewers.toLocaleString()}              sub={`Avg ${avgViewers}/stream`} color="#3b82f6" />
-          <StatCard icon={TrendingUp} label="Peak Viewers"    value={peakViewers.toLocaleString()}               sub="Single stream"   color="#10b981" />
-          <StatCard icon={Users}      label="Streams"         value={totalStreams.toString()}                     sub={`Last ${period}`} color="#ec4899" />
+          <StatCard icon={DollarSign} label="Gift Value" value={totalGiftValue.toLocaleString()} sub="Denarii sent" color="#f5a623" />
+          <StatCard icon={Users} label="Gifts Received" value={giftTxns.length.toLocaleString()} color="#3b82f6" />
+          <StatCard icon={Eye} label="Peak Viewers" value={streams.length ? peakViewers.toLocaleString() : '—'} sub="Single stream" color="#10b981" />
+          <StatCard icon={TrendingUp} label="Streams" value={streams.length.toLocaleString()} sub={`Last ${period} days`} color="#ec4899" />
         </div>
 
         {/* Earnings per stream chart */}
-        {earningsData.length > 0 && (
+        {earningsData.some(stream => stream.earnings > 0) && (
           <div className="rounded-2xl p-4" style={{ background: "rgba(17,17,28,0.8)", border: "1px solid rgba(255,255,255,0.06)" }}>
-            <h2 className="text-white font-bold text-sm mb-4" style={{ fontFamily: "Syne, sans-serif" }}>Earnings Per Stream</h2>
+            <h2 className="text-white font-bold text-sm mb-4" style={{ fontFamily: "Syne, sans-serif" }}>Gifts Per Stream</h2>
             <ResponsiveContainer width="100%" height={160}>
               <BarChart data={earningsData} margin={{ top: 4, right: 4, bottom: 0, left: -20 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.04)" />
@@ -166,12 +185,12 @@ export default function ChannelAnalytics() {
         )}
 
         {/* Gift activity by hour */}
-        <div className="rounded-2xl p-4" style={{ background: "rgba(17,17,28,0.8)", border: "1px solid rgba(255,255,255,0.06)" }}>
+        {!giftTxns.length ? <p className="ll-panel p-4 text-sm text-white/60">No gifts recorded in the last {period} days.</p> : <div className="rounded-2xl p-4" style={{ background: "rgba(17,17,28,0.8)", border: "1px solid rgba(255,255,255,0.06)" }}>
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-white font-bold text-sm" style={{ fontFamily: "Syne, sans-serif" }}>Gift Activity by Hour</h2>
             <div className="flex items-center gap-1.5 text-[10px]" style={{ color: "#10b981" }}>
               <Zap className="w-3 h-3" />
-              Peak: {peakHour.hour}
+              Peak: {peakHour.hour} (local time)
             </div>
           </div>
           <ResponsiveContainer width="100%" height={120}>
@@ -183,7 +202,7 @@ export default function ChannelAnalytics() {
               <Line type="monotone" dataKey="gifts" name="Gifts" stroke="#e63946" strokeWidth={2} dot={false} />
             </LineChart>
           </ResponsiveContainer>
-        </div>
+        </div>}
 
         {/* Top gifters */}
         {topGifters.length > 0 && (
@@ -215,16 +234,8 @@ export default function ChannelAnalytics() {
           </div>
         )}
 
-        {/* Insight card */}
-        <div className="rounded-2xl p-4" style={{ background: "linear-gradient(135deg, rgba(245,166,35,0.10) 0%, rgba(245,166,35,0.04) 100%)", border: "1px solid rgba(245,166,35,0.20)" }}>
-          <h3 className="text-amber-400 font-bold text-sm mb-2" style={{ fontFamily: "Syne, sans-serif" }}>⚡ AI Insight</h3>
-          <p className="text-white/70 text-xs leading-relaxed">
-            {totalEarnings > 0
-              ? `Your peak gifting hour is ${peakHour.hour}. Stream at this time to maximise earnings. Your top supporter has gifted ${topGifters[0]?.total?.toLocaleString() || 0} Denarii — acknowledge them by name when they join.`
-              : "Start streaming to unlock AI-powered insights about your audience and earnings patterns."
-            }
-          </p>
-        </div>
+        </>}
+        </>}
       </div>
     </div>
   );

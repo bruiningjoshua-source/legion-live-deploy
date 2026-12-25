@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { base44 } from '@/api/base44Client';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
 import { Button } from "@/components/ui/button";
@@ -60,6 +60,7 @@ const INTERESTS = [
 
 export default function VideoUpload() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const urlParams = new URLSearchParams(window.location.search);
   const presetType = urlParams.get('type');
 
@@ -208,9 +209,11 @@ export default function VideoUpload() {
         // Videos surface as Shorts/Long Form in the Amphitheatre, not the
         // private studio dashboard — that's where viewers will actually find
         // and watch what was just posted.
-        const tab = videoData.video_type === 'short' ? 'shorts' : 'longform';
+        const tab = result.record.video_type === 'short' ? 'shorts' : 'longform';
+        queryClient.invalidateQueries({ queryKey: [`amphitheatre-${tab}`] });
         navigate(createPageUrl(`TheAmphitheatre?tab=${tab}`));
       } else {
+        queryClient.invalidateQueries({ queryKey: ['amphitheatre-music'] });
         navigate(createPageUrl('CreatorStudio'));
       }
     },

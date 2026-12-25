@@ -1,20 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { motion } from 'framer-motion';
-import {
-  Scissors, SkipBack, SkipForward, Play, Pause, Volume2,
-  ZoomIn, ZoomOut, Trash2, Copy, AlignLeft, Wand2,
-  Music, RotateCcw, Download
-} from 'lucide-react';
-import { toast } from 'sonner';
-import { base44 } from '@/api/base44Client';
-
-const EQ_BANDS = [
-  { freq: '60Hz', key: 'hz60' },
-  { freq: '250Hz', key: 'hz250' },
-  { freq: '1kHz', key: 'khz1' },
-  { freq: '4kHz', key: 'khz4' },
-  { freq: '16kHz', key: 'khz16' },
-];
+import { SkipBack, SkipForward, Play, Pause, Volume2, ZoomIn, ZoomOut, Trash2, AlignLeft, Music, ChevronRight } from 'lucide-react';
 
 function formatTime(s) {
   const m = Math.floor(s / 60), sec = Math.floor(s % 60);
@@ -27,19 +12,8 @@ export default function StudioAudioEditor({ audioUrl, onExport }) {
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(1);
   const [zoom, setZoom] = useState(1);
-  const [selStart, setSelStart] = useState(null);
-  const [selEnd, setSelEnd] = useState(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [eq, setEq] = useState({ hz60: 0, hz250: 0, khz1: 0, khz4: 0, khz16: 0 });
-  const [gain, setGain] = useState(0);
-  const [fadeIn, setFadeIn] = useState(0);
-  const [fadeOut, setFadeOut] = useState(0);
-  const [noiseFloor, setNoiseFloor] = useState(-40);
-  const [compressor, setCompressor] = useState(false);
   const [chapters, setChapters] = useState([]);
-  const [markers, setMarkers] = useState([]);
-  const [analysing, setAnalysing] = useState(false);
-  const [aiSuggestions, setAiSuggestions] = useState(null);
+  const [playbackError, setPlaybackError] = useState(false);
 
   const audioRef = useRef(null);
   const canvasRef = useRef(null);
@@ -47,22 +21,37 @@ export default function StudioAudioEditor({ audioUrl, onExport }) {
 
   useEffect(() => {
     if (!audioUrl) return;
-    const audio = new Audio(audioUrl);
-    audio.crossOrigin = 'anonymous';
-    audio.onloadedmetadata = () => setDuration(audio.duration);
+    const audio = new Audio();
+    audio.onloadedmetadata = () => setDuration(Number.isFinite(audio.duration) ? audio.duration : 0);
+    audio.onerror = () => setPlaybackError(true);
+    audio.src = audioUrl;
     audio.ontimeupdate = () => setCurrent(audio.currentTime);
     audio.onended = () => setPlaying(false);
     audioRef.current = audio;
-    generateWaveform(audioUrl);
-    return () => { audio.pause(); };
+    const controller = new AbortController();
+    generateWaveform(audioUrl, controller.signal);
+    return () => {
+      controller.abort();
+      audio.pause();
+      audio.onloadedmetadata = null;
+      audio.ontimeupdate = null;
+      audio.onended = null;
+      audio.onerror = null;
+      audio.removeAttribute('src');
+      audio.load();
+    };
   }, [audioUrl]);
 
-  const generateWaveform = async (url) => {
+  const generateWaveform = async (url, signal) => {
+    let audioContext;
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal });
+      if (!res.ok) return;
       const buf = await res.arrayBuffer();
-      const ctx = new AudioContext();
-      const decoded = await ctx.decodeAudioData(buf);
+      audioContext = new AudioContext();
+      const decoded = await audioContext.decodeAudioData(buf);
+      if (signal.aborted) return;
+      setDuration(decoded.duration);
       const data = decoded.getChannelData(0);
       const samples = 800;
       const blockSize = Math.floor(data.length / samples);
@@ -73,11 +62,15 @@ export default function StudioAudioEditor({ audioUrl, onExport }) {
         peaks.push(max);
       }
       waveDataRef.current = peaks;
-      drawWaveform(peaks, 0, duration, null, null);
-    } catch (e) { /* best effort */ }
+      drawWaveform(peaks, 0, decoded.duration);
+    } catch {
+      waveDataRef.current = null;
+    } finally {
+      audioContext?.close().catch(() => {});
+    }
   };
 
-  const drawWaveform = useCallback((peaks, cur, dur, s, e) => {
+  const drawWaveform = useCallback((peaks, cur, dur) => {
     const canvas = canvasRef.current;
     if (!canvas || !peaks) return;
     const ctx = canvas.getContext('2d');
@@ -100,25 +93,12 @@ export default function StudioAudioEditor({ audioUrl, onExport }) {
       if (dur) ctx.fillText(formatTime((i / gridCount) * dur), x + 2, H - 4);
     }
 
-    // selection
-    if (s !== null && e !== null && dur) {
-      const sx = (s / dur) * W, ex = (e / dur) * W;
-      ctx.fillStyle = 'rgba(245,158,11,0.15)';
-      ctx.fillRect(Math.min(sx,ex), 0, Math.abs(ex-sx), H);
-      ctx.strokeStyle = 'rgba(245,158,11,0.6)';
-      ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(Math.min(sx,ex), 0); ctx.lineTo(Math.min(sx,ex), H); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(Math.max(sx,ex), 0); ctx.lineTo(Math.max(sx,ex), H); ctx.stroke();
-    }
-
     // waveform bars
     const barW = (W / peaks.length) * zoom;
     for (let i = 0; i < peaks.length; i++) {
       const x = i * (W / peaks.length);
       const barH = peaks[i] * H * 0.85;
-      const isSelected = dur && s !== null && e !== null && (i / peaks.length) * dur >= Math.min(s,e) && (i / peaks.length) * dur <= Math.max(s,e);
-      const alpha = isSelected ? 1 : 0.7;
-      ctx.fillStyle = isSelected ? `rgba(245,158,11,${alpha})` : `rgba(99,179,237,${alpha})`;
+      ctx.fillStyle = 'rgba(99,179,237,0.7)';
       ctx.fillRect(x, (H - barH) / 2, Math.max(1, barW - 0.5), barH);
     }
 
@@ -149,9 +129,9 @@ export default function StudioAudioEditor({ audioUrl, onExport }) {
 
   useEffect(() => {
     if (waveDataRef.current) {
-      drawWaveform(waveDataRef.current, currentTime, duration, selStart, selEnd);
+      drawWaveform(waveDataRef.current, currentTime, duration);
     }
-  }, [currentTime, duration, selStart, selEnd, drawWaveform]);
+  }, [currentTime, duration, drawWaveform]);
 
   const handleCanvasClick = (e) => {
     const rect = canvasRef.current.getBoundingClientRect();
@@ -161,28 +141,11 @@ export default function StudioAudioEditor({ audioUrl, onExport }) {
     setCurrent(t);
   };
 
-  const handleCanvasMouseDown = (e) => {
-    const rect = canvasRef.current.getBoundingClientRect();
-    const ratio = (e.clientX - rect.left) / rect.width;
-    setSelStart(ratio * duration);
-    setSelEnd(null);
-    setIsDragging(true);
-  };
-
-  const handleCanvasMouseMove = (e) => {
-    if (!isDragging) return;
-    const rect = canvasRef.current.getBoundingClientRect();
-    const ratio = (e.clientX - rect.left) / rect.width;
-    setSelEnd(ratio * duration);
-  };
-
-  const handleCanvasMouseUp = () => setIsDragging(false);
-
   const togglePlay = () => {
     const a = audioRef.current;
     if (!a) return;
     if (playing) { a.pause(); setPlaying(false); }
-    else { a.play(); setPlaying(true); }
+    else { a.play().then(() => { setPlaying(true); setPlaybackError(false); }).catch(() => setPlaybackError(true)); }
   };
 
   const skip = (n) => {
@@ -193,41 +156,6 @@ export default function StudioAudioEditor({ audioUrl, onExport }) {
   const addChapterAtPlayhead = () => {
     const title = `Chapter ${chapters.length + 1}`;
     setChapters(prev => [...prev, { time: currentTime, title }].sort((a,b) => a.time - b.time));
-    toast.success(`Chapter added at ${formatTime(currentTime)}`);
-  };
-
-  const addMarker = () => {
-    setMarkers(prev => [...prev, { time: currentTime, label: `Mark ${prev.length + 1}` }]);
-  };
-
-  const clearSelection = () => { setSelStart(null); setSelEnd(null); };
-
-  const analyseWithAI = async () => {
-    if (!audioUrl) return;
-    setAnalysing(true);
-    const result = await base44.integrations.Core.InvokeLLM({
-      prompt: `You are a professional podcast audio engineer. Analyze this podcast episode audio and provide specific, actionable production advice.
-      
-      Return JSON with:
-      - quality_score: 1-10
-      - issues: array of specific problems detected
-      - recommendations: array of specific fixes with settings
-      - chapter_suggestions: array of {time_estimate_seconds, title} for natural break points
-      - show_notes_template: string template for show notes`,
-      response_json_schema: {
-        type: 'object',
-        properties: {
-          quality_score: { type: 'number' },
-          issues: { type: 'array', items: { type: 'string' } },
-          recommendations: { type: 'array', items: { type: 'string' } },
-          chapter_suggestions: { type: 'array', items: { type: 'object', properties: { time_estimate_seconds: { type: 'number' }, title: { type: 'string' } } } },
-          show_notes_template: { type: 'string' },
-        }
-      }
-    });
-    setAiSuggestions(result);
-    setAnalysing(false);
-    toast.success('AI analysis complete!');
   };
 
   if (!audioUrl) {
@@ -287,158 +215,14 @@ export default function StudioAudioEditor({ audioUrl, onExport }) {
           className="w-full"
           style={{ height: 140 }}
           onClick={handleCanvasClick}
-          onMouseDown={handleCanvasMouseDown}
-          onMouseMove={handleCanvasMouseMove}
-          onMouseUp={handleCanvasMouseUp}
-          onMouseLeave={handleCanvasMouseUp}
         />
       </div>
 
-      {/* Edit toolbar */}
-      <div className="flex flex-wrap items-center gap-2">
-        {[
-          { icon: Scissors, label: 'Cut', action: clearSelection, disabled: selStart === null },
-          { icon: Copy, label: 'Copy', action: () => toast.info('Copied selection'), disabled: selStart === null },
-          { icon: Trash2, label: 'Delete', action: () => { clearSelection(); toast.success('Selection removed'); }, disabled: selStart === null },
-          { icon: AlignLeft, label: 'Chapter', action: addChapterAtPlayhead },
-          { icon: RotateCcw, label: 'Undo', action: () => toast.info('Undo') },
-        ].map(({ icon: Icon, label, action, disabled }) => (
-          <button
-            key={label}
-            onClick={action}
-            disabled={disabled}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/10 text-white/60 hover:text-white text-xs transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
-          >
-            <Icon className="w-3.5 h-3.5" /> {label}
-          </button>
-        ))}
-        <div className="flex-1" />
-        <button
-          onClick={analyseWithAI}
-          disabled={analysing}
-          className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-purple-600/20 hover:bg-purple-600/40 text-purple-300 text-xs transition-colors"
-        >
-          <Wand2 className="w-3.5 h-3.5" />
-          {analysing ? 'Analysing...' : 'AI Enhance'}
-        </button>
-      </div>
-
-      {/* AI Suggestions */}
-      {aiSuggestions && (
-        <motion.div
-          initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
-          className="rounded-xl border border-purple-500/20 bg-purple-500/5 p-4 space-y-3"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-purple-300 font-medium text-sm flex items-center gap-2">
-              <Wand2 className="w-4 h-4" /> AI Audio Analysis
-            </span>
-            <span className="text-2xl font-bold text-white">{aiSuggestions.quality_score}/10</span>
-          </div>
-          {aiSuggestions.issues?.length > 0 && (
-            <div>
-              <p className="text-white/40 text-xs uppercase tracking-wide mb-1">Issues Detected</p>
-              {aiSuggestions.issues.map((iss, i) => (
-                <p key={i} className="text-red-400/80 text-sm">• {iss}</p>
-              ))}
-            </div>
-          )}
-          {aiSuggestions.recommendations?.length > 0 && (
-            <div>
-              <p className="text-white/40 text-xs uppercase tracking-wide mb-1">Recommendations</p>
-              {aiSuggestions.recommendations.map((r, i) => (
-                <p key={i} className="text-green-400/80 text-sm">✓ {r}</p>
-              ))}
-            </div>
-          )}
-          {aiSuggestions.chapter_suggestions?.length > 0 && (
-            <div>
-              <p className="text-white/40 text-xs uppercase tracking-wide mb-1">Suggested Chapters</p>
-              <div className="flex flex-wrap gap-2">
-                {aiSuggestions.chapter_suggestions.map((c, i) => (
-                  <button
-                    key={i}
-                    onClick={() => setChapters(prev => [...prev, { time: c.time_estimate_seconds, title: c.title }].sort((a,b)=>a.time-b.time))}
-                    className="px-2 py-1 rounded bg-green-500/10 text-green-400 text-xs hover:bg-green-500/20 transition-colors"
-                  >
-                    + {formatTime(c.time_estimate_seconds)} {c.title}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </motion.div>
-      )}
-
-      {/* Two column: EQ + Processing */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* EQ */}
-        <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
-          <p className="text-white/60 text-xs font-medium uppercase tracking-wide mb-4">Equalizer</p>
-          <div className="flex items-end gap-3 h-24">
-            {EQ_BANDS.map(b => (
-              <div key={b.key} className="flex-1 flex flex-col items-center gap-1">
-                <span className="text-white/30 text-[10px] tabular-nums">{eq[b.key] > 0 ? '+' : ''}{eq[b.key]}</span>
-                <input
-                  type="range" min={-12} max={12} step={1} value={eq[b.key]}
-                  onChange={e => setEq(prev => ({ ...prev, [b.key]: +e.target.value }))}
-                  className="h-16 accent-amber-500"
-                  style={{ writingMode: 'vertical-lr', direction: 'rtl', appearance: 'slider-vertical' }}
-                  orient="vertical"
-                />
-                <span className="text-white/30 text-[10px]">{b.freq}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Processing */}
-        <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-4 space-y-4">
-          <p className="text-white/60 text-xs font-medium uppercase tracking-wide">Processing</p>
-
-          <div>
-            <div className="flex justify-between mb-1">
-              <span className="text-white/50 text-xs">Gain Boost</span>
-              <span className="text-white/50 text-xs">{gain > 0 ? '+' : ''}{gain} dB</span>
-            </div>
-            <input type="range" min={-12} max={12} step={0.5} value={gain} onChange={e => setGain(+e.target.value)} className="w-full accent-amber-500" />
-          </div>
-
-          <div>
-            <div className="flex justify-between mb-1">
-              <span className="text-white/50 text-xs">Noise Gate</span>
-              <span className="text-white/50 text-xs">{noiseFloor} dB</span>
-            </div>
-            <input type="range" min={-80} max={0} step={1} value={noiseFloor} onChange={e => setNoiseFloor(+e.target.value)} className="w-full accent-amber-500" />
-          </div>
-
-          <div>
-            <div className="flex justify-between mb-1">
-              <span className="text-white/50 text-xs">Fade In</span>
-              <span className="text-white/50 text-xs">{fadeIn}s</span>
-            </div>
-            <input type="range" min={0} max={10} step={0.5} value={fadeIn} onChange={e => setFadeIn(+e.target.value)} className="w-full accent-amber-500" />
-          </div>
-
-          <div>
-            <div className="flex justify-between mb-1">
-              <span className="text-white/50 text-xs">Fade Out</span>
-              <span className="text-white/50 text-xs">{fadeOut}s</span>
-            </div>
-            <input type="range" min={0} max={10} step={0.5} value={fadeOut} onChange={e => setFadeOut(+e.target.value)} className="w-full accent-amber-500" />
-          </div>
-
-          <label className="flex items-center justify-between cursor-pointer">
-            <span className="text-white/50 text-xs">Dynamic Compressor</span>
-            <div
-              onClick={() => setCompressor(v => !v)}
-              className={`w-9 h-5 rounded-full transition-colors ${compressor ? 'bg-amber-500' : 'bg-white/10'} relative`}
-            >
-              <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-transform ${compressor ? 'translate-x-4' : 'translate-x-0.5'}`} />
-            </div>
-          </label>
-        </div>
-      </div>
+      <p className="text-sm text-white/55">Preview your audio and add timestamps to the show notes. Audio is published as uploaded; waveform editing and effects are not available here.</p>
+      {playbackError && <p role="alert" className="text-sm text-red-300">Could not preview this audio.</p>}
+      <button type="button" onClick={addChapterAtPlayhead} disabled={!duration} className="flex items-center gap-2 rounded-lg bg-white/[0.05] px-3 py-2 text-sm text-white/70 disabled:opacity-50">
+        <AlignLeft className="w-4 h-4" /> Add chapter
+      </button>
 
       {/* Chapters list */}
       {chapters.length > 0 && (
@@ -467,10 +251,10 @@ export default function StudioAudioEditor({ audioUrl, onExport }) {
 
       {/* Export */}
       <button
-        onClick={() => onExport?.({ audioUrl, eq, gain, fadeIn, fadeOut, compressor, noiseFloor, chapters })}
+        onClick={() => onExport?.({ duration_seconds: Math.round(duration), show_notes: chapters.map(chapter => `${formatTime(chapter.time)} - ${chapter.title.trim()}`).join('\n') })}
         className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 text-white font-bold text-sm hover:opacity-90 transition-opacity flex items-center justify-center gap-2"
       >
-        <Download className="w-4 h-4" /> Export Episode
+        <ChevronRight className="w-4 h-4" /> Continue to Publish
       </button>
     </div>
   );

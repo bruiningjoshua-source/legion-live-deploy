@@ -88,12 +88,12 @@ export default function FeaturedGameCarousel({ streams = [], creators = {} }) {
               </div>
               
               <div className="flex gap-4">
-                <Link to={createPageUrl(`TheGamingHub?game=${currentGame.id}`)}>
+                <Link to={createPageUrl(`GamingHub?${new URLSearchParams({ search: currentGame.name })}`)}>
                   <PremiumButton variant="primary" size="lg" leftIcon={<Play className="w-5 h-5 fill-white" />}>
                     Watch Now
                   </PremiumButton>
                 </Link>
-                <Link to={createPageUrl('GoLive')}>
+                <Link to={createPageUrl(`GoLive?${new URLSearchParams({ gameTitle: currentGame.name })}`)}>
                   <PremiumButton variant="ghost" size="lg">
                     Start Streaming
                   </PremiumButton>

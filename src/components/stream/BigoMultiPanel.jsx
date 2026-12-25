@@ -1,10 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { Heart, Lock, LayoutGrid, Circle, Share2, Video, VideoOff } from 'lucide-react';
-
-// Bigo's real seat presets (from reference screenshots): 4, 6, 9, 12 total
-// spots INCLUDING the host.
-export const SEAT_PRESETS = [4, 6, 9, 12];
+import { DEFAULT_PANEL_SEATS, PANEL_SEAT_PRESETS, isPanelSeatCount } from '@/lib/panel-seats.mjs';
 
 // Dynamic column count based on total visible slots.
 // Matches BIGO Live breakpoints.
@@ -16,28 +13,24 @@ function getGridCols(count) {
   return 5;
 }
 
-function ParticipantSlot({ participant, isHost, slotIndex, isEmpty, onInvite, onKick, canKick, isLocked, onToggleLock, canRequest, onRequest, mediaStream, cameraOn, isSelf, onToggleOwnCamera }) {
-  const videoElRef = useRef(null);
-
-  useEffect(() => {
-    if (videoElRef.current && mediaStream) {
-      videoElRef.current.srcObject = mediaStream;
-      videoElRef.current.play().catch(() => {});
-    }
+function ParticipantSlot({ participant, isHost, slotIndex, isEmpty, onInvite, onKick, canKick, isLocked, onToggleLock, canRequest, onRequest, mediaStream, cameraOn, isSelf, onToggleOwnCamera, previewVideoRef }) {
+  const bindVideo = useCallback(video => {
+    if (!video || !mediaStream) return;
+    video.srcObject = mediaStream;
+    video.play().catch(() => {});
   }, [mediaStream]);
 
   if (isEmpty) {
     return (
       <motion.div
+        data-panel-seat={slotIndex}
         whileTap={{ scale: 0.95 }}
         onClick={() => {
           if (isLocked && !canKick) return;
           if (canKick) { onInvite?.(slotIndex); }        // host: tap to invite
           else if (canRequest) { onRequest?.(slotIndex); } // viewer: request open seat
         }}
-        className="relative flex flex-col items-center justify-center bg-black/20
-          rounded-xl overflow-hidden border border-white/[0.06] cursor-pointer"
-        style={{ aspectRatio: "9/16" }}
+        className={`relative flex min-h-0 min-w-0 flex-col items-center justify-center overflow-hidden rounded-xl border border-white/[0.06] bg-white/[0.04] ${canKick || canRequest ? 'cursor-pointer' : ''}`}
       >
         {/* Bigo shows a translucent seat with a heart-plus, not a lock icon —
             lock is a small host-only badge in the corner instead. */}
@@ -46,7 +39,7 @@ function ParticipantSlot({ participant, isHost, slotIndex, isEmpty, onInvite, on
         </div>
         <span className="text-[9px] font-bold text-white/40">{slotIndex}</span>
         {/* Host lock/unlock toggle */}
-        {canKick && (
+        {canKick && onToggleLock && (
           <button
             onClick={(e) => { e.stopPropagation(); onToggleLock?.(slotIndex, !isLocked); }}
             className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/50 flex items-center justify-center"
@@ -61,18 +54,22 @@ function ParticipantSlot({ participant, isHost, slotIndex, isEmpty, onInvite, on
 
   return (
     <motion.div
+      data-panel-seat={slotIndex}
       initial={{ opacity: 0, scale: 0.85 }}
       animate={{ opacity: 1, scale: 1 }}
       transition={{ type: "spring", stiffness: 300, damping: 24 }}
-      className="relative rounded-xl overflow-hidden border-2"
+      className="relative min-h-0 min-w-0 overflow-hidden rounded-xl border-2"
       style={{
-        aspectRatio: "9/16",
         borderColor: isHost ? '#f5a623' : '#60a5fa',
         boxShadow: isHost ? '0 0 12px rgba(245,166,35,0.3)' : 'none',
       }}
     >
-      {mediaStream && cameraOn !== false ? (
-        <video ref={videoElRef} autoPlay playsInline muted className="w-full h-full object-cover" />
+      {previewVideoRef ? (
+        <div className="absolute inset-0 isolate">
+          <video ref={previewVideoRef} autoPlay playsInline muted aria-label="Private camera preview" className="size-full -scale-x-100 object-cover" />
+        </div>
+      ) : mediaStream && cameraOn !== false ? (
+        <video ref={bindVideo} autoPlay playsInline muted className="w-full h-full object-cover" />
       ) : participant?.avatar_url ? (
         <img src={participant.avatar_url} alt="" className="w-full h-full object-cover" />
       ) : (
@@ -119,9 +116,7 @@ function ParticipantSlot({ participant, isHost, slotIndex, isEmpty, onInvite, on
 }
 
 export default function BigoMultiPanel({
-  streamId,
   hostCreator,
-  currentUser,
   panelParticipants = [],
   onInviteToPanel,
   onKickParticipant,
@@ -133,6 +128,9 @@ export default function BigoMultiPanel({
   layout = "grid",
   seatCount,                 // 4 | 6 | 9 | 12, host-selected
   onChangeSeatCount,
+  seatCountDisabled = false,
+  isPreview = false,
+  previewVideoRef,
   hostMediaStream,           // host's own local/remote MediaStream
   hostCameraOn = true,
   guestMediaStreams = {},    // { [seatIndex]: MediaStream }
@@ -141,17 +139,20 @@ export default function BigoMultiPanel({
   onToggleOwnCamera,
 }) {
   const [currentLayout, setCurrentLayout] = useState(layout);
-  const total = SEAT_PRESETS.includes(seatCount) ? seatCount : 6;
+  const total = isPanelSeatCount(seatCount) ? seatCount : DEFAULT_PANEL_SEATS;
   const guestSlots = total - 1;
   const cols = getGridCols(total);
 
   return (
-    <div className="w-full h-full flex flex-col bg-black">
+    <section aria-label="Multi-guest panel" className="flex size-full min-h-0 flex-col bg-black">
       <div className="flex items-center justify-between px-2 pt-2 pb-1">
         <div className="flex gap-1">
-          {[{ id: "grid", Icon: LayoutGrid }, { id: "circle", Icon: Circle }].map(({ id, Icon }) => (
+          {!isPreview && [{ id: "grid", Icon: LayoutGrid }, { id: "circle", Icon: Circle }].map(({ id, Icon }) => (
             <button
               key={id}
+              type="button"
+              aria-label={`${id === 'grid' ? 'Grid' : 'Circle'} layout`}
+              aria-pressed={currentLayout === id}
               onClick={() => setCurrentLayout(id)}
               className="w-7 h-7 rounded-lg flex items-center justify-center text-xs transition-all"
               style={{ background: currentLayout === id ? "#f5a623" : "rgba(255,255,255,0.06)", color: currentLayout === id ? "#000" : "rgba(255,255,255,0.4)" }}
@@ -163,27 +164,29 @@ export default function BigoMultiPanel({
 
         <div className="flex items-center gap-1">
           {/* Seat count — host only, 4/6/9/12 presets matching Bigo's reference. */}
-          {isHost && (
-            <div className="flex gap-0.5 mr-1">
-              {SEAT_PRESETS.map(n => (
-                <button key={n} onClick={() => onChangeSeatCount?.(n)}
-                  className="w-6 h-6 rounded text-[10px] font-bold"
+          {isHost && onChangeSeatCount && (
+            <div role="group" aria-label="Panel size" className="mr-1 flex gap-1">
+              {PANEL_SEAT_PRESETS.map(n => (
+                <button key={n} type="button" aria-pressed={total === n} disabled={seatCountDisabled} onClick={() => onChangeSeatCount(n)}
+                  className="size-8 rounded text-xs font-bold disabled:opacity-75"
                   style={{ background: total === n ? '#f5a623' : 'rgba(255,255,255,0.06)', color: total === n ? '#000' : 'rgba(255,255,255,0.5)' }}>
                   {n}
                 </button>
               ))}
             </div>
           )}
-          <button onClick={onShare} className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/[0.06]" aria-label="Share">
+          {onShare && <button type="button" onClick={onShare} className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/[0.06]" aria-label="Share">
             <Share2 className="w-3.5 h-3.5 text-white/60" />
-          </button>
+          </button>}
         </div>
       </div>
 
       {currentLayout === "grid" && (
         <div
-          className="flex-1 p-1"
-          style={{ display: "grid", gridTemplateColumns: `repeat(${cols}, 1fr)`, gap: "3px" }}
+          role="group"
+          aria-label="Panel seats"
+          className="grid min-h-0 flex-1 gap-1 p-1"
+          style={{ gridTemplateColumns: `repeat(${cols}, minmax(0,1fr))`, gridTemplateRows: `repeat(${Math.ceil(total / cols)}, minmax(0,1fr))` }}
         >
           <ParticipantSlot
             participant={hostCreator}
@@ -192,9 +195,8 @@ export default function BigoMultiPanel({
             isEmpty={!hostCreator}
             canKick={false}
             mediaStream={hostMediaStream}
+            previewVideoRef={previewVideoRef}
             cameraOn={hostCameraOn}
-            isSelf={isHost && selfEmail && hostCreator?.email === selfEmail}
-            onToggleOwnCamera={onToggleOwnCamera}
           />
           {Array.from({ length: guestSlots }).map((_, i) => {
             const guest = panelParticipants[i] || null;
@@ -207,10 +209,10 @@ export default function BigoMultiPanel({
                 isHost={false}
                 slotIndex={seatIdx}
                 isEmpty={!guest}
-                canKick={isHost}
+                canKick={!isPreview && isHost}
                 isLocked={!!seatStates[seatIdx]?.is_locked}
                 onToggleLock={onToggleSeatLock}
-                canRequest={!isHost}
+                canRequest={!isPreview && !isHost && !!onRequestSeat}
                 onRequest={onRequestSeat}
                 onInvite={onInviteToPanel}
                 onKick={onKickParticipant}
@@ -274,6 +276,6 @@ export default function BigoMultiPanel({
           })}
         </div>
       )}
-    </div>
+    </section>
   );
 }

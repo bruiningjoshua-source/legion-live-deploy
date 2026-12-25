@@ -12,11 +12,12 @@ import { toast } from 'sonner';
  * The host can customize the message and background image (stored on the
  * stream row); everyone else just sees the lounge and can chat.
  */
-export default function WaitingLounge({ stream, creator, isHost, chatSlot }) {
+export default function WaitingLounge({ stream, creator, isHost, chatSlot, onLeave, onConfirmed }) {
   const [message, setMessage] = useState(stream?.lounge_message || '');
   const [bgUrl, setBgUrl] = useState(stream?.lounge_background_url || '');
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
     if (!stream?.id) return;
@@ -32,11 +33,16 @@ export default function WaitingLounge({ stream, creator, isHost, chatSlot }) {
   }, [stream?.id]);
 
   const saveLounge = async () => {
+    const url = bgUrl.trim();
+    if (url && !/^https?:\/\//i.test(url)) {
+      toast.error('Enter an HTTP or HTTPS image URL.');
+      return;
+    }
     setSaving(true);
     try {
       await base44.entities.Stream.update(stream.id, {
         lounge_message: message.trim().slice(0, 200),
-        lounge_background_url: bgUrl.trim(),
+        lounge_background_url: url,
       });
       toast.success('Lounge updated');
       setEditing(false);
@@ -47,16 +53,14 @@ export default function WaitingLounge({ stream, creator, isHost, chatSlot }) {
     }
   };
 
-  const onUploadBg = (e) => {
-    const file = e.target.files?.[0];
-    if (file) setBgUrl(URL.createObjectURL(file));
-  };
-
   return (
     <div className="fixed inset-0 z-40 flex flex-col" style={{
-      background: bgUrl ? `center/cover url(${bgUrl})` : 'radial-gradient(circle at 50% 30%, #2a1810 0%, #0c0704 75%)',
+      background: bgUrl ? `center/cover url(${JSON.stringify(bgUrl)})` : 'radial-gradient(circle at 50% 30%, #2a1810 0%, #0c0704 75%)',
     }}>
       <div className="absolute inset-0 bg-black/50" />
+      <button type="button" onClick={onLeave} className="absolute right-4 top-[max(1rem,env(safe-area-inset-top))] z-20 rounded-lg border border-white/20 bg-black/40 px-3 py-2 text-sm text-white">
+        Leave room
+      </button>
 
       <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 text-center">
         {stream?.game_cover_url && (
@@ -77,19 +81,25 @@ export default function WaitingLounge({ stream, creator, isHost, chatSlot }) {
               Once OBS shows "Streaming" in its bottom-right status, tap below to go live.
             </p>
             <button
+              type="button"
+              disabled={confirming}
               onClick={async () => {
+                setConfirming(true);
                 try {
                   const res = await base44.functions.invoke('confirmStreamLive', { streamId: stream.id });
                   const payload = res?.data ?? res ?? {};
-                  if (payload.error) throw new Error(payload.error);
-                  toast.success('🔴 You are live!');
+                  if (!payload.live && !payload.alreadyLive) throw new Error(payload.error || 'Could not confirm this stream.');
+                  await onConfirmed();
+                  toast.success('Live status confirmed.');
                 } catch (e) {
                   toast.error(e.message || 'Could not go live');
+                } finally {
+                  setConfirming(false);
                 }
               }}
               className="px-6 py-2.5 rounded-full bg-red-500 text-white text-sm font-bold shadow-lg shadow-red-500/30"
             >
-              I'm streaming — Go Live
+              {confirming ? 'Confirming…' : "I'm streaming — Go Live"}
             </button>
             <button onClick={() => setEditing(true)}
               className="mt-2 px-4 py-1.5 rounded-full bg-white/10 border border-white/20 text-white text-xs font-semibold">
@@ -108,10 +118,9 @@ export default function WaitingLounge({ stream, creator, isHost, chatSlot }) {
               className="w-full bg-white/10 border border-white/20 rounded-xl px-3 py-2 text-white text-xs placeholder:text-white/30 outline-none resize-none"
               rows={3}
             />
-            <label className="block w-full text-center py-2 rounded-xl bg-white/10 border border-white/20 text-white text-xs cursor-pointer">
-              Upload background image
-              <input type="file" accept="image/*" onChange={onUploadBg} className="hidden" />
-            </label>
+            <input type="url" aria-label="Lounge background image URL" placeholder="Background image URL (optional)"
+              value={bgUrl} onChange={event => setBgUrl(event.target.value)}
+              className="w-full rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-xs text-white" />
             <div className="flex gap-2">
               <button onClick={saveLounge} disabled={saving}
                 className="flex-1 py-2 rounded-xl bg-amber-500 text-black text-xs font-bold disabled:opacity-50">

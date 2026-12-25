@@ -9,17 +9,18 @@ import PodcastCard from '@/components/podcast/PodcastCard';
 import PodcastDetailPanel from '@/components/podcast/PodcastDetailPanel';
 import PodcastAudioPlayer from '@/components/podcast/PodcastAudioPlayer';
 
-const CATEGORIES = ['all', 'technology', 'business', 'entertainment', 'education', 'health', 'sports', 'news', 'comedy', 'music'];
+const CATEGORIES = ['all', 'technology', 'business', 'entertainment', 'education', 'health', 'sports', 'news', 'comedy', 'music', 'other'];
 
 export default function Podcasts() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState('all');
+  const [activeTab, setActiveTab] = useState('browse');
   const [selectedPodcast, setSelectedPodcast] = useState(null);
   const [playingEpisode, setPlayingEpisode] = useState(null);
   const [playlist, setPlaylist] = useState([]);
 
-  const { data: user } = useQuery({
+  const { data: user, isPending: userPending } = useQuery({
     queryKey: ['current-user'],
     queryFn: () => base44.auth.me()
   });
@@ -29,7 +30,7 @@ export default function Podcasts() {
     queryFn: () => base44.entities.Podcast.list('-subscriber_count', 100)
   });
 
-  const { data: subscriptions = [] } = useQuery({
+  const { data: subscriptions = [], isLoading: subscriptionsLoading, isError: subscriptionsError, refetch: refetchSubscriptions } = useQuery({
     queryKey: ['my-podcast-subs', user?.email],
     queryFn: () => base44.entities.PodcastSubscription.filter({ user_email: user.email }),
     enabled: !!user?.email
@@ -46,20 +47,19 @@ export default function Podcasts() {
         await base44.entities.PodcastSubscription.create({ user_email: user.email, podcast_id: podcastId });
       }
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['my-podcast-subs'] });
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['my-podcast-subs', user.email] });
       toast.success('Updated subscription');
-    }
+    },
+    onError: () => toast.error('Could not update the subscription. Try again.'),
   });
 
-  const filtered = allPodcasts.filter(p => {
-    const matchCat = activeCategory === 'all' || p.category === activeCategory;
-    const matchSearch = !search || p.title?.toLowerCase().includes(search.toLowerCase()) || p.description?.toLowerCase().includes(search.toLowerCase());
-    return matchCat && matchSearch;
-  });
+  const searchTerm = search.trim().toLowerCase();
+  const matchingPodcasts = allPodcasts.filter(p => !searchTerm || p.title?.toLowerCase().includes(searchTerm) || p.description?.toLowerCase().includes(searchTerm));
+  const filtered = matchingPodcasts.filter(p => activeCategory === 'all' || p.category === activeCategory);
 
-  const subscribedPodcasts = allPodcasts.filter(p => subscribedIds.has(p.id));
-  const trending = [...allPodcasts].sort((a, b) => (b.subscriber_count || 0) - (a.subscriber_count || 0)).slice(0, 6);
+  const subscribedPodcasts = matchingPodcasts.filter(p => subscribedIds.has(p.id));
+  const trending = [...matchingPodcasts].sort((a, b) => (b.subscriber_count || 0) - (a.subscriber_count || 0)).slice(0, 6);
 
   const handlePlayEpisode = (episode, episodes) => {
     setPlayingEpisode(episode);
@@ -68,17 +68,9 @@ export default function Podcasts() {
     base44.entities.PodcastEpisode.update(episode.id, { play_count: (episode.play_count || 0) + 1 }).catch(() => {});
   };
 
-  const handleNext = () => {
-    if (!playlist.length || !playingEpisode) return;
-    const idx = playlist.findIndex(e => e.id === playingEpisode.id);
-    if (idx < playlist.length - 1) handlePlayEpisode(playlist[idx + 1], playlist);
-  };
-
-  const handlePrev = () => {
-    if (!playlist.length || !playingEpisode) return;
-    const idx = playlist.findIndex(e => e.id === playingEpisode.id);
-    if (idx > 0) handlePlayEpisode(playlist[idx - 1], playlist);
-  };
+  const playingIndex = playlist.findIndex(e => e.id === playingEpisode?.id);
+  const nextEpisode = playingIndex >= 0 ? playlist[playingIndex + 1] : null;
+  const previousEpisode = playingIndex > 0 ? playlist[playingIndex - 1] : null;
 
   return (
     <div className="min-h-screen bg-[#050508] pb-32">
@@ -95,7 +87,7 @@ export default function Podcasts() {
         </div>
 
         {/* Search */}
-        <div className="relative mb-6">
+        {!selectedPodcast && <div className="relative mb-6">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-amber-400/40" />
           <Input
             value={search}
@@ -103,18 +95,26 @@ export default function Podcasts() {
             placeholder="Search podcasts..."
             className="pl-10 bg-stone-800/50 border-amber-600/20 text-amber-100 placeholder:text-amber-400/30"
           />
-        </div>
+        </div>}
 
         {selectedPodcast ? (
           <PodcastDetailPanel
             podcast={selectedPodcast}
-            isCreator={false}
+            isSubscribed={subscribedIds.has(selectedPodcast.id)}
+            subscriptionPending={userPending || subscriptionsLoading || subscribeMutation.isPending}
+            onSubscribe={() => {
+              if (!user?.email) base44.auth.redirectToLogin();
+              else if (subscriptionsError) refetchSubscriptions();
+              else subscribeMutation.mutate(selectedPodcast.id);
+            }}
+            subscriptionError={subscriptionsError}
+            signedIn={!!user?.email}
             onBack={() => setSelectedPodcast(null)}
             onPlayEpisode={handlePlayEpisode}
             currentEpisodeId={playingEpisode?.id}
           />
         ) : (
-          <Tabs defaultValue="browse" className="w-full">
+          <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
             <TabsList className="bg-stone-800/50 border border-amber-600/20 mb-6">
               <TabsTrigger value="browse" className="data-[state=active]:bg-amber-600 data-[state=active]:text-white text-amber-300">
                 <Search className="w-3 h-3 mr-1" /> Browse
@@ -159,6 +159,7 @@ export default function Podcasts() {
             </TabsContent>
 
             <TabsContent value="trending">
+              {!isLoading && trending.length === 0 && <p className="py-12 text-center text-amber-400/50">No trending podcasts found.</p>}
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
                 {trending.map((p, i) => (
                   <PodcastCard key={p.id} podcast={p} index={i} onClick={() => setSelectedPodcast(p)} />
@@ -167,10 +168,16 @@ export default function Podcasts() {
             </TabsContent>
 
             <TabsContent value="subscribed">
-              {subscribedPodcasts.length === 0 ? (
+              {subscriptionsError ? (
+                <p role="alert" className="py-12 text-center text-amber-400/70">Could not load subscriptions. <button type="button" className="underline" onClick={() => refetchSubscriptions()}>Retry</button></p>
+              ) : userPending || subscriptionsLoading || isLoading ? (
+                <div className="flex justify-center py-12"><Loader2 className="w-6 h-6 text-amber-400 animate-spin" /></div>
+              ) : !user?.email ? (
+                <p className="py-12 text-center text-amber-400/70"><button type="button" className="underline" onClick={() => base44.auth.redirectToLogin()}>Sign in</button> to see your subscriptions.</p>
+              ) : subscribedPodcasts.length === 0 ? (
                 <div className="text-center py-12">
                   <Headphones className="w-12 h-12 text-amber-400/20 mx-auto mb-3" />
-                  <p className="text-amber-400/50">No subscriptions yet. Browse and subscribe to podcasts you love!</p>
+                  <p className="text-amber-400/50">{searchTerm ? 'No subscriptions match your search.' : 'No subscriptions yet. Browse and subscribe to podcasts you love!'}</p>
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
@@ -188,9 +195,9 @@ export default function Podcasts() {
       {playingEpisode && (
         <PodcastAudioPlayer
           episode={playingEpisode}
-          coverFallback={selectedPodcast?.cover_art_url || allPodcasts.find(p => p.id === playingEpisode.podcast_id)?.cover_art_url}
-          onNext={handleNext}
-          onPrev={handlePrev}
+          coverFallback={allPodcasts.find(p => p.id === playingEpisode.podcast_id)?.cover_art_url}
+          onNext={nextEpisode ? () => handlePlayEpisode(nextEpisode, playlist) : undefined}
+          onPrev={previousEpisode ? () => handlePlayEpisode(previousEpisode, playlist) : undefined}
           onClose={() => setPlayingEpisode(null)}
         />
       )}

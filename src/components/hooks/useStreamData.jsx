@@ -113,7 +113,7 @@ export function useGifts() {
     queryFn: () => base44.entities.Gift.filter({ is_active: true }, 'sort_order', 50),
     staleTime: CACHE.GIFTS,
     refetchOnWindowFocus: false,
-    initialData: [],
+    placeholderData: [],
   });
 }
 
@@ -200,10 +200,10 @@ export function useSendGift({ user, wallet, creator, stream, creatorCanReceiveGi
       if (context?.prevWallet) {
         queryClient.setQueryData(['wallet', user?.email], context.prevWallet);
       }
-      toast.error(error.message || 'Gift failed.');
     },
-    onSuccess: () => {
-      toast.success('Gift sent!');
+    onSuccess: result => {
+      if (result.receiptRecorded) toast.success('Gift sent!');
+      else toast.warning('The transfer went through, but the gift receipt could not be saved. Do not resend.');
     },
     onSettled: () => {
       // Always refetch real balance from server after gift attempt

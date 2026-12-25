@@ -1,18 +1,19 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { 
-  TrendingUp, CreditCard, Gift, BarChart3, 
-  Users, Download, Settings, ArrowRight, DollarSign, SendHorizontal, AlertCircle
+  CreditCard, Gift, BarChart3,
+  Users, Download, Settings, ArrowRight, DollarSign, SendHorizontal, AlertCircle, Lock
 } from 'lucide-react';
 import PayoutForecast from '@/components/earnings/PayoutForecast';
 import WithdrawalHistorySection from '@/components/earnings/WithdrawalHistorySection';
 import PayoutMethodsPreview from '@/components/earnings/PayoutMethodsPreview';
 import { denariiToUsd, formatLocalCurrency, detectLocalCurrency } from '@/components/utils/currencyFormatter';
+import HostDashboardState from '@/components/shared/HostDashboardState';
 
 /**
  * Unified Earnings Dashboard Hub
@@ -23,67 +24,52 @@ export default function EarningsDashboard() {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('overview');
 
-  const { data: user } = useQuery({
+  const { data: user, isPending: userPending, isError: userError, refetch: refetchUser } = useQuery({
     queryKey: ['current-user'],
     queryFn: () => base44.auth.me()
   });
 
-  const { data: wallet } = useQuery({
+  const { data: wallet, isLoading: walletLoading, isError: walletError, refetch: refetchWallet } = useQuery({
     queryKey: ['wallet', user?.email],
     queryFn: () => base44.entities.Wallet.filter({ user_email: user?.email }, null, 1),
     enabled: !!user?.email
   });
 
-  const { data: creator } = useQuery({
-    queryKey: ['creator', user?.email],
-    queryFn: () => base44.entities.Creator.filter({ user_email: user?.email }, null, 1),
+  const { data: creatorData, isLoading: creatorLoading, isError: creatorError, refetch: refetchCreator } = useQuery({
+    queryKey: ['my-creator', user?.email],
+    queryFn: async () => {
+      const creators = await base44.entities.Creator.filter({ user_email: user.email }, null, 1);
+      return creators[0] || null;
+    },
     enabled: !!user?.email
   });
 
   // Check creator monetization subscription (not fan club)
-  const { data: creatorSubs } = useQuery({
-    queryKey: ['creator-monetization-sub', user?.email],
+  const { data: creatorSubs, isLoading: subscriptionLoading, isError: subscriptionError, refetch: refetchSubscription } = useQuery({
+    queryKey: ['creator-subscription', user?.email],
     queryFn: async () => {
-      const subs = await base44.entities.CreatorSubscription?.filter(
-        { user_email: user?.email, status: 'active' }, null, 1
-      ).catch(() => []);
-      return subs?.length > 0 ? subs[0] : null;
+      const subs = await base44.entities.CreatorSubscription.filter(
+        { user_email: user.email, status: 'active' }, '-created_date', 1
+      );
+      return subs[0] || null;
     },
     enabled: !!user?.email
   });
 
-  // Calculate free tier earnings cap ($20/week = ~$86/month on gifts only)
-  const thirtyDaysAgo = new Date(Date.now() - 86400000 * 30).toISOString();
-  const { data: recentTips } = useQuery({
-    queryKey: ['recent-tips-free-tier', user?.email],
-    queryFn: async () => {
-      const tips = await base44.entities.GiftTransaction?.filter(
-        { recipient_email: user?.email, created_date: { $gte: thirtyDaysAgo } }
-      ).catch(() => []);
-      return tips || [];
-    },
-    enabled: !!user?.email
-  });
-
-  const freeTierEarningsUsd = (recentTips?.reduce((sum, t) => sum + denariiToUsd(t.total_as_value || 0), 0) || 0);
-  const freeTierMonthlyLimit = 86; // ~$20/week
   const isAdmin = user?.role === 'admin';
-  const hasMonetization = isAdmin || !!creatorSubs; // Admins always have access
-  const exceedsFreeLimit = !hasMonetization && freeTierEarningsUsd > freeTierMonthlyLimit;
+  const hasMonetization = isAdmin || creatorSubs?.status === 'active';
   const localCurrency = detectLocalCurrency();
 
   const walletData = wallet?.[0];
-  const creatorData = creator?.[0];
+
+  if (userPending || creatorLoading || (!isAdmin && subscriptionLoading)) return <HostDashboardState message="Loading Earnings Dashboard…" />;
+  if (userError) return <HostDashboardState message="Could not load your account." onRetry={() => refetchUser()} />;
+  if (creatorError) return <HostDashboardState message="Could not load your channel." onRetry={() => refetchCreator()} />;
+  if (!user) return <div className="ll-panel mx-auto max-w-md p-6 text-center"><Button onClick={() => base44.auth.redirectToLogin()}>Sign in to view earnings</Button></div>;
+  if (!creatorData) return <div className="ll-panel mx-auto max-w-md space-y-4 p-6 text-center"><p>Create a channel to access the Earnings Dashboard.</p><Button asChild><Link to={createPageUrl('CreatorOnboarding')}>Set up creator profile</Link></Button></div>;
+  if (!isAdmin && subscriptionError) return <HostDashboardState message="Could not verify your monetization status." onRetry={() => refetchSubscription()} />;
 
   const menuItems = [
-    {
-      id: 'overview',
-      label: '📊 Overview',
-      icon: TrendingUp,
-      description: 'Summary & key metrics',
-      color: 'from-blue-500/20 to-blue-600/10',
-      gated: false
-    },
     {
       id: 'withdrawals',
       label: '💸 Withdrawals',
@@ -112,7 +98,7 @@ export default function EarningsDashboard() {
       id: 'methods',
       label: '🏦 Payout Methods',
       icon: CreditCard,
-      description: 'Bank, PayPal, crypto setup',
+      description: 'Manage connected payout methods',
       color: 'from-purple-500/20 to-purple-600/10',
       gated: true
     },
@@ -134,19 +120,11 @@ export default function EarningsDashboard() {
     },
     {
       id: 'analytics',
-      label: '📈 Revenue Analytics',
+      label: 'Channel Analytics',
       icon: BarChart3,
-      description: 'Detailed breakdown & trends',
+      description: 'Stream and gift activity',
       color: 'from-indigo-500/20 to-indigo-600/10',
-      gated: true
-    },
-    {
-      id: 'settings',
-      label: '⚙️ Payout Settings',
-      icon: Settings,
-      description: 'Configure & manage payouts',
-      color: 'from-gray-500/20 to-gray-600/10',
-      gated: true
+      gated: false
     }
   ];
 
@@ -171,11 +149,11 @@ export default function EarningsDashboard() {
             </Card>
             <Card className="bg-gradient-to-br from-blue-500/10 to-blue-600/5 border-blue-500/30 p-5">
               <p className="text-xs text-blue-300/70 mb-1">Available Balance</p>
-              <p className="text-2xl font-bold text-amber-400">{formatLocalCurrency(denariiToUsd(walletData?.denarii_balance || 0), localCurrency)}</p>
+              <p className="text-2xl font-bold text-amber-400">{walletLoading || walletError ? '—' : formatLocalCurrency(denariiToUsd(walletData?.denarii_balance || 0), localCurrency)}</p>
             </Card>
             <Card className="bg-gradient-to-br from-amber-500/10 to-amber-600/5 border-amber-500/30 p-5">
               <p className="text-xs text-amber-300/70 mb-1">VIP Points</p>
-              <p className="text-2xl font-bold text-amber-400">{walletData?.vip_points || 0}</p>
+              <p className="text-2xl font-bold text-amber-400">{walletLoading || walletError ? '—' : (walletData?.vip_points || 0)}</p>
             </Card>
             <Card className="bg-gradient-to-br from-purple-500/10 to-purple-600/5 border-purple-500/30 p-5">
               <p className="text-xs text-purple-300/70 mb-1">Followers</p>
@@ -184,17 +162,7 @@ export default function EarningsDashboard() {
           </div>
         )}
 
-        {/* Free Tier Warning */}
-        {!hasMonetization && exceedsFreeLimit && (
-          <div className="bg-amber-500/10 border border-amber-500/30 rounded-lg p-4 mb-8">
-            <p className="text-sm text-amber-300">
-              ⚠️ <strong>Free Tier Limit Reached:</strong> You've earned {formatLocalCurrency(freeTierEarningsUsd, localCurrency)} in gift earnings this month. Free creators can earn up to {formatLocalCurrency(86, localCurrency)}/month. Unlock unlimited payouts with Creator Monetization.
-            </p>
-            <Button className="mt-3 text-xs" onClick={() => setActiveTab('subscriptions')}>
-              Upgrade to Creator Monetization →
-            </Button>
-          </div>
-        )}
+        {activeTab === 'overview' && walletError && <HostDashboardState message="Could not load your balance and VIP points." onRetry={() => refetchWallet()} />}
 
         {/* Menu Grid */}
         {activeTab === 'overview' && (
@@ -202,19 +170,15 @@ export default function EarningsDashboard() {
             {menuItems.map((item) => {
               const isLocked = item.gated && !hasMonetization;
               return (
-                <Card 
+                <button type="button"
                   key={item.id}
-                  className={`bg-gradient-to-br ${item.color} border-white/10 p-4 transition-all group ${
-                    isLocked 
-                      ? 'opacity-50 cursor-not-allowed' 
-                      : 'cursor-pointer hover:border-white/30'
-                  }`}
-                  onClick={() => !isLocked && setActiveTab(item.id)}
+                  className={`rounded-xl border border-white/10 bg-gradient-to-br ${item.color} p-4 text-left transition-all hover:border-white/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-400 group`}
+                  onClick={() => setActiveTab(item.id)}
                 >
                   <div className="flex items-start justify-between mb-3">
                     <div className="relative">
                       <item.icon className="w-6 h-6 text-white/60 group-hover:text-white/80" />
-                      {isLocked && <span className="absolute -top-1 -right-1 text-xs">🔒</span>}
+                      {isLocked && <Lock aria-hidden="true" className="absolute -top-1 -right-1 size-3 text-amber-300" />}
                     </div>
                     {!isLocked && (
                       <ArrowRight className="w-4 h-4 text-white/40 group-hover:text-white/60 opacity-0 group-hover:opacity-100 transition-all" />
@@ -225,7 +189,7 @@ export default function EarningsDashboard() {
                   {isLocked && (
                     <p className="text-xs text-amber-300 mt-2 font-semibold">Creator Monetization required</p>
                   )}
-                </Card>
+                </button>
               );
             })}
           </div>
@@ -258,7 +222,7 @@ export default function EarningsDashboard() {
                       <h2 className="text-2xl font-bold text-white mb-1">Withdrawals</h2>
                       <p className="text-gray-400">Request and track your payout withdrawals</p>
                     </div>
-                    <Button className="gap-2 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/50">
+                    <Button className="gap-2 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/50" onClick={() => navigate(createPageUrl('CreatorPayouts'))}>
                       <SendHorizontal className="w-4 h-4" />
                       Request Withdrawal
                     </Button>
@@ -268,7 +232,7 @@ export default function EarningsDashboard() {
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
                     <Card className="bg-white/5 border-white/10 p-4">
                      <p className="text-xs text-white/50 mb-2">Available Balance</p>
-                     <p className="text-2xl font-bold text-emerald-400">{formatLocalCurrency(denariiToUsd(walletData?.denarii_balance || 0), localCurrency)}</p>
+                      <p className="text-2xl font-bold text-emerald-400">{walletLoading || walletError ? '—' : formatLocalCurrency(denariiToUsd(walletData?.denarii_balance || 0), localCurrency)}</p>
                      <p className="text-xs text-white/30 mt-2">Ready to withdraw</p>
                     </Card>
                     <Card className="bg-white/5 border-white/10 p-4">
@@ -387,21 +351,6 @@ export default function EarningsDashboard() {
                   <h2 className="text-2xl font-bold text-white mb-4">Payout Methods</h2>
                   <p className="text-gray-400 mb-6">Configure how you receive your earnings</p>
               
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {[
-                  { name: 'Bank Account (ACH)', icon: '🏦', fee: 'Lowest fees' },
-                  { name: 'PayPal', icon: '💳', fee: '2% + $0.30' },
-                  { name: 'Cryptocurrency', icon: '₿', fee: '1% network fee' }
-                ].map((method) => (
-                  <Card key={method.name} className="border-white/20 bg-white/10 p-4">
-                    <p className="text-2xl mb-2">{method.icon}</p>
-                    <h3 className="font-semibold text-white mb-1">{method.name}</h3>
-                    <p className="text-xs text-gray-400 mb-3">{method.fee}</p>
-                    <Button className="w-full text-xs" variant="outline">Configure</Button>
-                  </Card>
-                ))}
-              </div>
-
                   <Button 
                     className="mt-6 gap-2"
                     onClick={() => navigate(createPageUrl('CreatorPayouts'))}
@@ -431,7 +380,7 @@ export default function EarningsDashboard() {
                 onClick={() => navigate(createPageUrl('CreatorMonetization'))}
               >
                 <Gift className="w-4 h-4" />
-                Configure Subscription Tiers
+                {hasMonetization ? 'Configure Subscription Tiers' : 'View Creator Monetization Plans'}
               </Button>
             </Card>
           )}
@@ -457,17 +406,13 @@ export default function EarningsDashboard() {
               ) : (
                 <>
                   <h2 className="text-2xl font-bold text-white mb-4">Referral Program</h2>
-                  <p className="text-gray-400 mb-6">Earn $50 for every creator you refer</p>
-              <div className="bg-white/5 border border-white/10 rounded-lg p-4 mb-4">
-                <p className="text-sm text-gray-300">Your Referral Code:</p>
-                <p className="text-xl font-mono font-bold text-amber-400 mt-1">{creatorData?.affiliate_code || 'LOADING...'}</p>
-              </div>
+                  <p className="text-gray-400 mb-6">Find your referral link and track invites in the Referral Program section of Creator Monetization.</p>
                   <Button 
                     className="gap-2"
-                    onClick={() => navigate(createPageUrl('CreatorPayouts'))}
+                    onClick={() => navigate(createPageUrl('CreatorMonetization'))}
                   >
                     <Users className="w-4 h-4" />
-                    View Referral Dashboard
+                    Open Creator Monetization
                   </Button>
                 </>
               )}
@@ -484,82 +429,19 @@ export default function EarningsDashboard() {
               >
                 ← Back to Menu
               </Button>
-              {!hasMonetization ? (
-                <div className="text-center py-8">
-                  <p className="text-2xl mb-2">🔒 Creator Monetization Required</p>
-                  <p className="text-gray-300 mb-6">View detailed revenue breakdowns and analytics</p>
-                  <Button className="gap-2" onClick={() => setActiveTab('subscriptions')}>
-                    Unlock Creator Monetization →
-                  </Button>
-                </div>
-              ) : (
-                <>
-                  <h2 className="text-2xl font-bold text-white mb-4">Revenue Analytics</h2>
-                  <p className="text-gray-400 mb-6">Detailed breakdown of earnings by source</p>
-                  <Button 
-                    className="gap-2"
-                    onClick={() => navigate(createPageUrl('CreatorAnalytics'))}
-                  >
-                    <BarChart3 className="w-4 h-4" />
-                    View Analytics Dashboard
-                  </Button>
-                </>
-              )}
+              <h2 className="text-2xl font-bold text-white mb-4">Channel Analytics</h2>
+              <p className="text-gray-400 mb-6">Review stream performance, gifts, and supporters.</p>
+              <Button asChild className="gap-2">
+                <Link to={createPageUrl('ChannelAnalytics')}>
+                  <BarChart3 className="w-4 h-4" />
+                  View Analytics Dashboard
+                </Link>
+              </Button>
             </Card>
           )}
 
-          {/* Settings Tab */}
-          {activeTab === 'settings' && (
-            <Card className="border-white/10 bg-white/5 p-6">
-              <Button 
-                variant="outline" 
-                className="mb-4"
-                onClick={() => setActiveTab('overview')}
-              >
-                ← Back to Menu
-              </Button>
-              {!hasMonetization ? (
-                <div className="text-center py-8">
-                  <p className="text-2xl mb-2">🔒 Creator Monetization Required</p>
-                  <p className="text-gray-300 mb-6">Configure thresholds, schedules, and payout preferences</p>
-                  <Button className="gap-2" onClick={() => setActiveTab('subscriptions')}>
-                    Unlock Creator Monetization →
-                  </Button>
-                </div>
-              ) : (
-                <>
-                  <h2 className="text-2xl font-bold text-white mb-4">Payout Settings</h2>
-                  <p className="text-gray-400 mb-6">Configure your payout preferences and thresholds</p>
-              <div className="space-y-4">
-                <div className="bg-white/5 border border-white/10 rounded-lg p-4">
-                  <p className="font-semibold text-white mb-2">Minimum Payout Threshold</p>
-                  <p className="text-sm text-gray-400 mb-3">Set how much you want to earn before automatic payout</p>
-                  <Button variant="outline" className="text-xs">Edit Threshold</Button>
-                </div>
-                <div className="bg-white/5 border border-white/10 rounded-lg p-4">
-                  <p className="font-semibold text-white mb-2">Payout Schedule</p>
-                  <p className="text-sm text-gray-400 mb-3">Choose weekly, bi-weekly, or monthly payouts</p>
-                  <Button variant="outline" className="text-xs">Edit Schedule</Button>
-                </div>
-              </div>
-                </>
-              )}
-            </Card>
-          )}
         </div>
 
-        {/* Back Button */}
-        {activeTab !== 'overview' && (
-          <div className="mt-8">
-            <Button 
-              variant="outline" 
-              onClick={() => setActiveTab('overview')}
-              className="w-full"
-            >
-              ← Return to Menu
-            </Button>
-          </div>
-        )}
       </div>
     </div>
   );

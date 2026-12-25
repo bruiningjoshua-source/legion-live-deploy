@@ -31,21 +31,30 @@ import {
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
 import { Slider } from "@/components/ui/slider";
+import { Link, useSearchParams } from 'react-router-dom';
+import { createPageUrl } from '@/utils';
+import { watchUrl } from '@/components/video/libraryMedia';
 
 export default function PlaylistView() {
+  const [params] = useSearchParams();
+  const playlistId = params.get('id');
+  const musicId = params.get('music');
+  return <PlaylistDetail key={params.toString()} playlistId={playlistId} musicId={musicId} />;
+}
+
+function PlaylistDetail({ playlistId, musicId }) {
   const queryClient = useQueryClient();
   const audioRef = useRef(null);
-  const urlParams = new URLSearchParams(window.location.search);
-  const playlistId = urlParams.get('id');
 
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTrackIndex, setCurrentTrackIndex] = useState(0);
+  const [selectedTrackId, setSelectedTrackId] = useState(null);
+  const [playRequest, setPlayRequest] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(0.8);
   const [shuffle, setShuffle] = useState(false);
   const [repeat, setRepeat] = useState('off'); // off, all, one
-  const [showAddTracks, setShowAddTracks] = useState(false);
+  const [showAddTracks, setShowAddTracks] = useState(!!musicId);
   const [searchQuery, setSearchQuery] = useState('');
 
   const { data: user } = useQuery({
@@ -53,19 +62,19 @@ export default function PlaylistView() {
     queryFn: () => base44.auth.me()
   });
 
-  const { data: playlist } = useQuery({
+  const { data: playlist, isLoading: playlistLoading, isError: playlistError } = useQuery({
     queryKey: ['playlist', playlistId],
     queryFn: async () => {
       const playlists = await base44.entities.Playlist.filter({ id: playlistId }, null, 1);
-      return playlists[0];
+      return playlists[0] || null;
     },
     enabled: !!playlistId
   });
 
-  const { data: playlistTracks = [], isLoading: tracksLoading } = useQuery({
+  const { data: playlistTracks = [], isLoading: tracksLoading, isError: tracksError } = useQuery({
     queryKey: ['playlist-tracks', playlistId],
     queryFn: () => base44.entities.PlaylistTrack.filter({ playlist_id: playlistId }, 'position', 500),
-    enabled: !!playlistId
+    enabled: !!playlist
   });
 
   const { data: musicLibrary = [] } = useQuery({
@@ -74,102 +83,72 @@ export default function PlaylistView() {
     staleTime: 5 * 60 * 1000
   });
 
+  const { data: trackMusic = [] } = useQuery({
+    queryKey: ['playlist-music', playlistTracks.map(track => track.music_id)],
+    queryFn: async () => {
+      const { data, error } = await base44.supabase.from('music').select('*')
+        .in('id', playlistTracks.map(track => track.music_id));
+      if (error) throw error;
+      return data;
+    },
+    enabled: playlistTracks.length > 0,
+  });
+  const { data: requestedMusic } = useQuery({
+    queryKey: ['playlist-requested-music', musicId],
+    queryFn: async () => (await base44.entities.Music.filter({ id: musicId, is_published: true }, null, 1))[0] || null,
+    enabled: !!musicId && !!playlist,
+  });
+
   // Map track IDs to music data
   const tracksWithData = playlistTracks.map(track => {
-    const music = musicLibrary.find(m => m.id === track.music_id);
+    const music = trackMusic.find(m => m.id === track.music_id);
     return { ...track, music };
-  }).filter(t => t.music);
+  });
+  const playableTracks = tracksWithData.filter(track => {
+    const source = track.music?.audio_url || track.music?.video_url;
+    return source && !/youtube\.com|youtu\.be/i.test(source);
+  });
 
-  const currentTrack = tracksWithData[currentTrackIndex]?.music;
+  const currentTrack = playableTracks.find(track => track.id === selectedTrackId)?.music;
+  const source = currentTrack?.audio_url || currentTrack?.video_url;
 
-  // Audio event handlers
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    const handleTimeUpdate = () => setCurrentTime(audio.currentTime);
-    const handleDurationChange = () => setDuration(audio.duration);
-    const handleEnded = () => {
-      if (repeat === 'one') {
-        audio.currentTime = 0;
-        audio.play();
-      } else if (currentTrackIndex < tracksWithData.length - 1) {
-        playNext();
-      } else if (repeat === 'all') {
-        setCurrentTrackIndex(0);
-        setTimeout(() => audio.play(), 100);
-      } else {
-        setIsPlaying(false);
-      }
-    };
-    const handlePlay = () => setIsPlaying(true);
-    const handlePause = () => setIsPlaying(false);
-
-    audio.addEventListener('timeupdate', handleTimeUpdate);
-    audio.addEventListener('durationchange', handleDurationChange);
-    audio.addEventListener('ended', handleEnded);
-    audio.addEventListener('play', handlePlay);
-    audio.addEventListener('pause', handlePause);
-
-    return () => {
-      audio.removeEventListener('timeupdate', handleTimeUpdate);
-      audio.removeEventListener('durationchange', handleDurationChange);
-      audio.removeEventListener('ended', handleEnded);
-      audio.removeEventListener('play', handlePlay);
-      audio.removeEventListener('pause', handlePause);
-    };
-  }, [currentTrackIndex, tracksWithData.length, repeat]);
-
-  // Update volume
   useEffect(() => {
     if (audioRef.current) audioRef.current.volume = volume;
-  }, [volume]);
+  }, [volume, playlist]);
 
-  // Play track when index changes
   useEffect(() => {
-    if (currentTrack && audioRef.current && isPlaying) {
-      audioRef.current.load();
-      audioRef.current.play().catch(() => {});
+    if (source && playRequest) {
+      audioRef.current?.play().catch(error => {
+        if (error.name !== 'AbortError') toast.error('Could not play this track');
+      });
     }
-  }, [currentTrackIndex, currentTrack?.id]);
+  }, [source, playRequest]);
 
+  const playTrack = (track, restart = false) => {
+    if (!track) return;
+    if (track.id === selectedTrackId && restart) audioRef.current.currentTime = 0;
+    setSelectedTrackId(track.id);
+    setPlayRequest(previous => previous + 1);
+  };
+  const selectedIndex = playableTracks.findIndex(track => track.id === selectedTrackId);
   const togglePlay = () => {
-    if (!currentTrack) {
-      if (tracksWithData.length > 0) {
-        setCurrentTrackIndex(0);
-        setIsPlaying(true);
-        setTimeout(() => audioRef.current?.play(), 100);
-      }
+    if (isPlaying) audioRef.current.pause();
+    else playTrack(playableTracks[selectedIndex] || playableTracks[0]);
+  };
+  const playNext = (ended = false) => {
+    if (ended && repeat === 'one') return playTrack(playableTracks[selectedIndex], true);
+    if (ended && selectedIndex === playableTracks.length - 1 && repeat !== 'all') {
+      setIsPlaying(false);
       return;
     }
-    if (isPlaying) {
-      audioRef.current?.pause();
-    } else {
-      audioRef.current?.play();
-    }
+    const others = playableTracks.filter(track => track.id !== selectedTrackId);
+    const next = shuffle && others.length ? others[Math.floor(Math.random() * others.length)]
+      : playableTracks[(selectedIndex + 1) % playableTracks.length];
+    playTrack(next, true);
   };
-
-  const playTrack = (index) => {
-    setCurrentTrackIndex(index);
-    setIsPlaying(true);
-    setTimeout(() => audioRef.current?.play(), 100);
-  };
-
-  const playNext = () => {
-    if (shuffle) {
-      const nextIndex = Math.floor(Math.random() * tracksWithData.length);
-      setCurrentTrackIndex(nextIndex);
-    } else {
-      setCurrentTrackIndex(prev => (prev + 1) % tracksWithData.length);
-    }
-  };
-
   const playPrev = () => {
-    if (currentTime > 3) {
-      audioRef.current.currentTime = 0;
-    } else {
-      setCurrentTrackIndex(prev => prev === 0 ? tracksWithData.length - 1 : prev - 1);
-    }
+    if (currentTime > 3) audioRef.current.currentTime = 0;
+    else playTrack(playableTracks[(selectedIndex - 1 + playableTracks.length) % playableTracks.length], true);
   };
 
   const handleSeek = (value) => {
@@ -179,13 +158,19 @@ export default function PlaylistView() {
     }
   };
 
+  const refreshTracks = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['playlist-tracks', playlistId] }),
+      queryClient.invalidateQueries({ queryKey: ['playlist', playlistId] }),
+      queryClient.invalidateQueries({ queryKey: ['playlists'] }),
+    ]);
+  };
   const addTrackMutation = useMutation({
-    mutationFn: async (musicId) => {
-      const music = musicLibrary.find(m => m.id === musicId);
+    mutationFn: async (music) => {
       await base44.entities.PlaylistTrack.create({
         playlist_id: playlistId,
-        music_id: musicId,
-        position: playlistTracks.length,
+        music_id: music.id,
+        position: Math.max(-1, ...playlistTracks.map(track => track.position ?? -1)) + 1,
         added_by: user.email,
         duration_seconds: music?.duration_seconds || 0
       });
@@ -195,27 +180,28 @@ export default function PlaylistView() {
         total_duration_seconds: (playlist?.total_duration_seconds || 0) + (music?.duration_seconds || 0)
       });
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['playlist-tracks', playlistId] });
-      queryClient.invalidateQueries({ queryKey: ['playlist', playlistId] });
-      toast.success('Track added!');
-    }
+    onSuccess: () => toast.success('Track added!'),
+    onError: () => toast.error('Could not finish adding the track'),
+    onSettled: refreshTracks,
   });
 
   const removeTrackMutation = useMutation({
     mutationFn: async (trackId) => {
       const track = playlistTracks.find(t => t.id === trackId);
       await base44.entities.PlaylistTrack.delete(trackId);
+      if (selectedTrackId === trackId) {
+        audioRef.current?.pause();
+        setSelectedTrackId(null);
+        setIsPlaying(false);
+      }
       await base44.entities.Playlist.update(playlistId, {
         track_count: Math.max((playlist?.track_count || 1) - 1, 0),
         total_duration_seconds: Math.max((playlist?.total_duration_seconds || 0) - (track?.duration_seconds || 0), 0)
       });
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['playlist-tracks', playlistId] });
-      queryClient.invalidateQueries({ queryKey: ['playlist', playlistId] });
-      toast.success('Track removed');
-    }
+    onSuccess: () => toast.success('Track removed'),
+    onError: () => toast.error('Could not finish removing the track'),
+    onSettled: refreshTracks,
   });
 
   const formatTime = (seconds) => {
@@ -225,25 +211,37 @@ export default function PlaylistView() {
     return `${mins}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const isOwner = user?.email === playlist?.creator_id;
+  const isOwner = !!user?.email && user.email === playlist?.creator_id;
+  const tracksUpdating = addTrackMutation.isPending || removeTrackMutation.isPending;
 
-  const filteredLibrary = musicLibrary.filter(m => 
+  const filteredLibrary = [requestedMusic, ...musicLibrary.filter(music => music.id !== requestedMusic?.id)].filter(m => m &&
     !playlistTracks.some(t => t.music_id === m.id) &&
     (m.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
      m.artist?.toLowerCase().includes(searchQuery.toLowerCase()))
   );
 
-  if (!playlist) {
+  if (playlistLoading) {
     return (
       <div className="min-h-screen bg-[#050508] flex items-center justify-center">
         <Skeleton className="w-64 h-64 rounded-xl bg-stone-800" />
       </div>
     );
   }
+  if (!playlist) return (
+    <div className="min-h-screen bg-[#050508] text-amber-100 p-8">
+      <p role="alert">{playlistError ? 'Could not load this playlist.' : 'Playlist not found.'}</p>
+      <Link to={createPageUrl('Playlists')} className="text-amber-400 underline">Back to playlists</Link>
+    </div>
+  );
 
   return (
     <div className="min-h-screen bg-[#050508] pb-40">
-      <audio ref={audioRef} src={currentTrack?.audio_url || currentTrack?.video_url} />
+      <audio ref={audioRef} src={source}
+        onTimeUpdate={event => setCurrentTime(event.currentTarget.currentTime)}
+        onDurationChange={event => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
+        onEmptied={() => { setDuration(0); setCurrentTime(0); }}
+        onEnded={() => playNext(true)} onPlay={() => setIsPlaying(true)} onPause={() => setIsPlaying(false)}
+      />
 
       <div className="max-w-2xl mx-auto px-4">
         {/* Playlist Header */}
@@ -271,12 +269,15 @@ export default function PlaylistView() {
               </span>
             </div>
             <div className="flex items-center gap-3">
-              <Button onClick={togglePlay} size="lg" className="bg-purple-600 hover:bg-purple-700 rounded-full px-8">
+              <Button onClick={togglePlay} disabled={!playableTracks.length} size="lg" className="bg-purple-600 hover:bg-purple-700 rounded-full px-8">
                 {isPlaying ? <Pause className="w-5 h-5 mr-2" /> : <Play className="w-5 h-5 mr-2" />}
                 {isPlaying ? 'Pause' : 'Play'}
               </Button>
               <Button
                 onClick={() => setShuffle(!shuffle)}
+                aria-label="Shuffle"
+                aria-pressed={shuffle}
+                disabled={playableTracks.length < 2}
                 variant="outline"
                 size="icon"
                 className={`rounded-full ${shuffle ? 'bg-purple-600/20 border-purple-500 text-purple-300' : 'border-amber-600/30 text-amber-300'}`}
@@ -296,7 +297,7 @@ export default function PlaylistView() {
         {/* Track List */}
         <Card className="bg-stone-800/30 border-amber-600/20">
           <CardContent className="p-0">
-            {tracksLoading ? (
+            {tracksError ? <p role="alert" className="p-4 text-red-400">Could not load tracks.</p> : tracksLoading ? (
               <div className="p-4 space-y-2">
                 {[...Array(5)].map((_, i) => (
                   <Skeleton key={i} className="h-16 bg-stone-800" />
@@ -309,13 +310,12 @@ export default function PlaylistView() {
                     key={track.id}
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
-                    className={`flex items-center gap-4 p-4 hover:bg-stone-800/50 transition-colors cursor-pointer group ${
-                      currentTrackIndex === index ? 'bg-purple-600/20' : ''
+                    className={`flex items-center gap-4 p-4 hover:bg-stone-800/50 transition-colors group ${
+                      selectedTrackId === track.id ? 'bg-purple-600/20' : ''
                     }`}
-                    onClick={() => playTrack(index)}
                   >
                     <span className="w-6 text-amber-400/50 text-sm text-center">
-                      {currentTrackIndex === index && isPlaying ? (
+                      {selectedTrackId === track.id && isPlaying ? (
                         <div className="flex items-center justify-center gap-0.5">
                           <span className="w-1 h-3 bg-purple-400 animate-pulse" />
                           <span className="w-1 h-4 bg-purple-400 animate-pulse" style={{ animationDelay: '0.2s' }} />
@@ -335,9 +335,11 @@ export default function PlaylistView() {
                       )}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <p className={`font-medium truncate ${currentTrackIndex === index ? 'text-purple-300' : 'text-amber-100'}`}>
-                        {track.music?.title}
-                      </p>
+                      {playableTracks.includes(track) ? (
+                        <button type="button" className="text-left font-medium text-amber-100 hover:underline" onClick={() => playTrack(track)}>{track.music.title}</button>
+                      ) : track.music ? (
+                        <Link to={watchUrl(track.music.id, 'music')} className="font-medium text-amber-100 hover:underline">{track.music.title}</Link>
+                      ) : <p className="text-amber-100">Track unavailable</p>}
                       <p className="text-amber-400/60 text-sm truncate">{track.music?.artist || 'Unknown Artist'}</p>
                     </div>
                     <span className="text-amber-400/50 text-sm">{formatTime(track.music?.duration_seconds)}</span>
@@ -345,8 +347,10 @@ export default function PlaylistView() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        onClick={(e) => { e.stopPropagation(); removeTrackMutation.mutate(track.id); }}
-                        className="opacity-0 group-hover:opacity-100 text-red-400 hover:text-red-300 hover:bg-red-600/20"
+                        aria-label={`Remove ${track.music?.title || 'unavailable track'}`}
+                        disabled={tracksUpdating}
+                        onClick={() => removeTrackMutation.mutate(track.id)}
+                        className="text-red-400 hover:text-red-300 hover:bg-red-600/20"
                       >
                         <Trash2 className="w-4 h-4" />
                       </Button>
@@ -390,13 +394,13 @@ export default function PlaylistView() {
             </div>
 
             <div className="flex items-center gap-2">
-              <Button variant="ghost" size="icon" onClick={playPrev} className="text-amber-200 hover:text-white h-8 w-8">
+              <Button variant="ghost" size="icon" aria-label="Previous track" onClick={playPrev} className="text-amber-200 hover:text-white h-8 w-8">
                 <SkipBack className="w-4 h-4" />
               </Button>
-              <Button onClick={togglePlay} size="icon" className="bg-purple-600 hover:bg-purple-700 rounded-full h-10 w-10">
+              <Button onClick={togglePlay} aria-label={isPlaying ? 'Pause' : 'Play'} size="icon" className="bg-purple-600 hover:bg-purple-700 rounded-full h-10 w-10">
                 {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
               </Button>
-              <Button variant="ghost" size="icon" onClick={playNext} className="text-amber-200 hover:text-white h-8 w-8">
+              <Button variant="ghost" size="icon" aria-label="Next track" onClick={() => playNext()} className="text-amber-200 hover:text-white h-8 w-8">
                 <SkipForward className="w-4 h-4" />
               </Button>
             </div>
@@ -405,7 +409,9 @@ export default function PlaylistView() {
               <span className="text-amber-400/60 text-xs w-10 text-right">{formatTime(currentTime)}</span>
               <Slider
                 value={[currentTime]}
-                max={duration || 100}
+                aria-label="Seek"
+                max={duration || 1}
+                disabled={!duration}
                 step={0.1}
                 onValueChange={handleSeek}
                 className="flex-1"
@@ -418,6 +424,7 @@ export default function PlaylistView() {
                 variant="ghost"
                 size="icon"
                 onClick={() => setRepeat(repeat === 'off' ? 'all' : repeat === 'all' ? 'one' : 'off')}
+                aria-label={`Repeat: ${repeat}`}
                 className={`h-8 w-8 ${repeat !== 'off' ? 'text-amber-400' : 'text-amber-400/60'}`}
               >
                 <Repeat className="w-4 h-4" />
@@ -426,6 +433,7 @@ export default function PlaylistView() {
               <Volume2 className="w-4 h-4 text-amber-400/60" />
               <Slider
                 value={[volume]}
+                aria-label="Volume"
                 max={1}
                 step={0.01}
                 onValueChange={(v) => setVolume(v[0])}
@@ -437,7 +445,7 @@ export default function PlaylistView() {
       )}
 
       {/* Add Tracks Dialog */}
-      <Dialog open={showAddTracks} onOpenChange={setShowAddTracks}>
+      <Dialog open={isOwner && showAddTracks} onOpenChange={setShowAddTracks}>
         <DialogContent className="bg-stone-900 border-amber-600/30 max-w-lg max-h-[80vh]">
           <DialogHeader>
             <DialogTitle className="text-amber-100">Add Tracks</DialogTitle>
@@ -473,8 +481,9 @@ export default function PlaylistView() {
                   </div>
                   <Button
                     size="sm"
-                    onClick={() => addTrackMutation.mutate(music.id)}
-                    disabled={addTrackMutation.isPending}
+                    aria-label={`Add ${music.title}`}
+                    onClick={() => addTrackMutation.mutate(music)}
+                    disabled={tracksLoading || tracksError || tracksUpdating}
                     className="bg-purple-600 hover:bg-purple-700"
                   >
                     <Plus className="w-4 h-4" />

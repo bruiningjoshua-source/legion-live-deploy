@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { AlertCircle, Scale } from 'lucide-react';
+import { CREATOR_GIFT_POLICY, DENARII_PURCHASE_POLICY } from '@/lib/creator-gift-policy.mjs';
 
 // ── Legion Live — Virtual Currency & Platform Terms of Service ─────────────
 // Last Updated: March 2026
@@ -99,7 +100,7 @@ export default function TermsOfServiceGate({ isOpen, onAccept, onDismiss }) {
             <ul className="list-disc list-inside space-y-1.5 ml-2">
               <li><strong>Authorization:</strong> You authorize Legion Live and its payment processor (Stripe, Inc.) to charge your designated payment method for the stated purchase price, inclusive of any applicable taxes.</li>
               <li><strong>Pricing:</strong> Prices for Virtual Currency packages are denominated in USD and may vary by package size. Bonus Denarii awarded in promotional packages are subject to the same terms as purchased Denarii.</li>
-              <li><strong>Exchange Rate:</strong> The standard conversion rate is <strong>180 Denarii = $1.00 USD</strong>. This rate governs all purchasing and creator payout calculations. Legion Live reserves the right to adjust this rate with 30 days' written notice.</li>
+              <li><strong>Purchase Pricing:</strong> {DENARII_PURCHASE_POLICY}</li>
               <li><strong>All Sales Final:</strong> Once a purchase is confirmed, it is final. Legion Live does not issue refunds, credits, or exchanges for Virtual Currency, except as required by applicable law or in cases of verified technical error on Legion Live's part.</li>
               <li><strong>Failed Transactions:</strong> If a transaction fails after your payment method is charged, Legion Live will make commercially reasonable efforts to credit your account or refund the charge.</li>
               <li><strong>Currency Fluctuation:</strong> The USD price you pay is fixed at time of purchase. Virtual Currency bonus tiers and exchange rates are subject to change for future purchases only.</li>
@@ -142,7 +143,7 @@ export default function TermsOfServiceGate({ isOpen, onAccept, onDismiss }) {
           <section>
             <h3 className="font-bold text-white mb-2 text-sm tracking-wide">6. CREATOR EARNINGS & PAYOUT PROGRAM</h3>
             <ul className="list-disc list-inside space-y-1.5 ml-2">
-              <li><strong>Revenue Share:</strong> Eligible creators earn 60% of gift values received in Denarii, after platform processing fees. This rate may be temporarily increased for new creators during promotional guarantee periods.</li>
+              <li><strong>Gift Revenue Share:</strong> {CREATOR_GIFT_POLICY}</li>
               <li><strong>Conversion Rate:</strong> Creator Denarii earnings convert at 180 Denarii = $1.00 USD at time of withdrawal.</li>
               <li><strong>KYC Requirement:</strong> All creator withdrawals require completion of Know Your Customer (KYC) identity verification and submission of applicable tax documentation (IRS Form W-9 or W-8BEN for international creators).</li>
               <li><strong>Minimum Payout:</strong> A minimum payout threshold applies and is communicated within the creator dashboard.</li>

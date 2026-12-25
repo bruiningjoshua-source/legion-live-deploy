@@ -5,17 +5,18 @@ import { Link } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Loader2, TrendingUp, Users, Eye, Heart } from 'lucide-react';
+import { TrendingUp, Users, Eye, Heart } from 'lucide-react';
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import HostDashboardState from '@/components/shared/HostDashboardState';
 
 export default function CreatorAnalytics() {
-  const { data: user } = useQuery({
+  const { data: user, isPending: userPending, isError: userError, refetch: refetchUser } = useQuery({
     queryKey: ['current-user'],
     queryFn: () => base44.auth.me(),
     staleTime: 5 * 60 * 1000
   });
 
-  const { data: creator, isLoading } = useQuery({
+  const { data: creator, isLoading: creatorLoading, isError: creatorError, refetch: refetchCreator } = useQuery({
     queryKey: ['my-creator', user?.email],
     queryFn: async () => {
       if (!user?.email) return null;
@@ -25,27 +26,23 @@ export default function CreatorAnalytics() {
     enabled: !!user?.email
   });
 
-  const { data: streams = [] } = useQuery({
+  const { data: streams = [], isLoading: streamsLoading, isError: streamsError, refetch: refetchStreams } = useQuery({
     queryKey: ['analytics-streams', creator?.id],
     queryFn: () => base44.entities.Stream.filter({ creator_id: creator.id }, '-created_date', 50),
     enabled: !!creator?.id,
     staleTime: 5 * 60 * 1000
   });
 
-  const { data: videos = [] } = useQuery({
+  const { data: videos = [], isLoading: videosLoading, isError: videosError, refetch: refetchVideos } = useQuery({
     queryKey: ['analytics-videos', creator?.id],
     queryFn: () => base44.entities.VlogVideo.filter({ creator_id: creator.id }, '-created_date', 50),
     enabled: !!creator?.id,
     staleTime: 5 * 60 * 1000
   });
 
-  if (user === undefined || (user && isLoading)) {
-    return (
-      <div className="min-h-screen bg-[#050508] pb-12 flex items-center justify-center">
-        <Loader2 className="w-8 h-8 text-amber-400 animate-spin" />
-      </div>
-    );
-  }
+  if (userPending || creatorLoading) return <HostDashboardState message="Loading Creator Analytics…" />;
+  if (userError) return <HostDashboardState message="Could not load your account." onRetry={() => refetchUser()} />;
+  if (creatorError) return <HostDashboardState message="Could not load your channel." onRetry={() => refetchCreator()} />;
 
   if (!user) {
     return (
@@ -75,10 +72,13 @@ export default function CreatorAnalytics() {
 
   const totalViews = videos.reduce((sum, v) => sum + (v.view_count || 0), 0);
   const totalLikes = videos.reduce((sum, v) => sum + (v.like_count || 0), 0);
-  const avgViewDuration = streams.length > 0 ? (streams.reduce((sum, s) => sum + (s.duration_minutes || 0), 0) / streams.length).toFixed(1) : 0;
+  const timedStreams = streams.filter(stream => stream.duration_minutes > 0);
+  const avgStreamDuration = timedStreams.length > 0
+    ? `${(timedStreams.reduce((sum, stream) => sum + Number(stream.duration_minutes), 0) / timedStreams.length).toFixed(1)}m`
+    : '—';
 
   const viewsData = videos.slice(0, 10).map((v, i) => ({
-    name: `Video ${i + 1}`,
+    name: v.title || `Video ${i + 1}`,
     views: v.view_count || 0,
     likes: v.like_count || 0
   }));
@@ -94,7 +94,7 @@ export default function CreatorAnalytics() {
       <div className="max-w-2xl mx-auto px-4">
         <div className="mb-8">
           <h1 className="text-3xl font-bold text-amber-100 mb-2">Creator Analytics</h1>
-          <p className="text-amber-400/70">Track your performance and audience growth</p>
+          <p className="text-amber-400/70">Performance across your latest 50 videos and 50 streams.</p>
         </div>
 
         {/* Overview Cards */}
@@ -103,8 +103,8 @@ export default function CreatorAnalytics() {
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-amber-400/70 text-sm">Total Views</p>
-                  <p className="text-3xl font-bold text-amber-100">{totalViews.toLocaleString()}</p>
+                  <p className="text-amber-400/70 text-sm">Video Views</p>
+                  <p className="text-3xl font-bold text-amber-100">{videosLoading || videosError ? '—' : totalViews.toLocaleString()}</p>
                 </div>
                 <Eye className="w-12 h-12 text-blue-500" />
               </div>
@@ -116,7 +116,7 @@ export default function CreatorAnalytics() {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-amber-400/70 text-sm">Total Likes</p>
-                  <p className="text-3xl font-bold text-amber-100">{totalLikes.toLocaleString()}</p>
+                  <p className="text-3xl font-bold text-amber-100">{videosLoading || videosError ? '—' : totalLikes.toLocaleString()}</p>
                 </div>
                 <Heart className="w-12 h-12 text-red-500" />
               </div>
@@ -140,7 +140,7 @@ export default function CreatorAnalytics() {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-amber-400/70 text-sm">Avg Stream Time</p>
-                  <p className="text-3xl font-bold text-amber-100">{avgViewDuration}m</p>
+                  <p className="text-3xl font-bold text-amber-100">{streamsLoading || streamsError ? '—' : avgStreamDuration}</p>
                 </div>
                 <TrendingUp className="w-12 h-12 text-purple-500" />
               </div>
@@ -161,7 +161,9 @@ export default function CreatorAnalytics() {
                 <CardTitle className="text-amber-100">Video Views & Engagement</CardTitle>
               </CardHeader>
               <CardContent>
-                {viewsData.length > 0 ? (
+                {videosLoading ? <HostDashboardState message="Loading video analytics…" /> : videosError ? (
+                  <HostDashboardState message="Could not load video analytics." onRetry={() => refetchVideos()} />
+                ) : viewsData.length > 0 ? (
                   <ResponsiveContainer width="100%" height={300}>
                     <BarChart data={viewsData}>
                       <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
@@ -174,7 +176,7 @@ export default function CreatorAnalytics() {
                     </BarChart>
                   </ResponsiveContainer>
                 ) : (
-                  <p className="text-amber-400/60 text-center py-8">No video data yet</p>
+                  <p className="text-amber-400/70 text-center py-8">Upload a video in <Link className="underline" to={createPageUrl('CreatorStudio')}>Creator Studio</Link> to start tracking views and likes.</p>
                 )}
               </CardContent>
             </Card>
@@ -186,7 +188,9 @@ export default function CreatorAnalytics() {
                 <CardTitle className="text-amber-100">Stream Performance</CardTitle>
               </CardHeader>
               <CardContent>
-                {streamData.length > 0 ? (
+                {streamsLoading ? <HostDashboardState message="Loading stream analytics…" /> : streamsError ? (
+                  <HostDashboardState message="Could not load stream analytics." onRetry={() => refetchStreams()} />
+                ) : streamData.length > 0 ? (
                   <ResponsiveContainer width="100%" height={300}>
                     <LineChart data={streamData}>
                       <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
@@ -199,7 +203,7 @@ export default function CreatorAnalytics() {
                     </LineChart>
                   </ResponsiveContainer>
                 ) : (
-                  <p className="text-amber-400/60 text-center py-8">No stream data yet</p>
+                  <p className="text-amber-400/70 text-center py-8">No streams recorded for this channel yet.</p>
                 )}
               </CardContent>
             </Card>

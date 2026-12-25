@@ -5,6 +5,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Loader2 } from 'lucide-react';
 import VideoFeedCard from '@/components/amphitheatre/VideoFeedCard';
 import AmphitheatreSidebar from '@/components/amphitheatre/AmphitheatreSidebar';
+import { loadLibraryMedia } from '@/components/video/libraryMedia';
 
 export default function WatchHistory() {
   const { data: user } = useQuery({
@@ -13,27 +14,18 @@ export default function WatchHistory() {
     staleTime: 5 * 60 * 1000
   });
 
-  const { data: history = [], isLoading } = useQuery({
+  const { data: history = [], isLoading, isError } = useQuery({
     queryKey: ['watch-history', user?.email],
     queryFn: async () => {
       if (!user?.email) return [];
       const results = await base44.entities.WatchHistory.filter({ user_email: user.email }, '-watched_at', 100);
-      return results || [];
+      return loadLibraryMedia(results);
     },
     enabled: !!user?.email,
     staleTime: 2 * 60 * 1000
   });
 
-  const { data: videos = {} } = useQuery({
-    queryKey: ['history-videos'],
-    queryFn: async () => {
-      const allVideos = await base44.entities.VlogVideo.list('-created_date', 1000);
-      return allVideos.reduce((acc, v) => { acc[v.id] = v; return acc; }, {});
-    },
-    staleTime: 5 * 60 * 1000
-  });
-
-  const historyVideos = history.map(h => videos[h.video_id]).filter(Boolean);
+  const historyVideos = history.filter(({ media }) => media);
 
   if (isLoading) {
     return (
@@ -55,10 +47,10 @@ export default function WatchHistory() {
           <p className="text-stone-400">{historyVideos.length} videos</p>
         </div>
 
-        {historyVideos.length > 0 ? (
+        {isError ? <p role="alert" className="text-red-400">Could not load Watch History.</p> : historyVideos.length > 0 ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8">
-            {historyVideos.map((video) => (
-              <VideoFeedCard key={video.id} content={video} />
+            {historyVideos.map(({ entry, media }) => (
+              <VideoFeedCard key={entry.id} user={user} content={{ ...media, type: entry.video_type }} />
             ))}
           </div>
         ) : (

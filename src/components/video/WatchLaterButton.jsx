@@ -5,17 +5,17 @@ import { Button } from "@/components/ui/button";
 import { Clock, Check } from 'lucide-react';
 import { toast } from 'sonner';
 
-export default function WatchLaterButton({ videoId, videoType = 'vlog', user, size = 'icon', showLabel = false }) {
+export function useWatchLater(videoId, videoType, user) {
   const queryClient = useQueryClient();
 
-  const { data: isInWatchLater } = useQuery({
-    queryKey: ['watch-later', user?.email, videoId],
+  const { data: isInWatchLater, isLoading, isError } = useQuery({
+    queryKey: ['watch-later', 'entry', user?.email, videoType, videoId],
     queryFn: async () => {
       const items = await base44.entities.WatchLater.filter({
         user_email: user.email,
         video_id: videoId
-      }, null, 1);
-      return items.length > 0 ? items[0] : null;
+      });
+      return items.find(item => (item.video_type === 'music') === (videoType === 'music')) || null;
     },
     enabled: !!user?.email && !!videoId
   });
@@ -33,11 +33,18 @@ export default function WatchLaterButton({ videoId, videoType = 'vlog', user, si
         });
       }
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['watch-later'] });
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['watch-later'] });
       toast.success(isInWatchLater ? 'Removed from Watch Later' : 'Added to Watch Later');
-    }
+    },
+    onError: () => toast.error('Could not update Watch Later'),
   });
+
+  return { isInWatchLater, toggleMutation, disabled: isLoading || isError || toggleMutation.isPending };
+}
+
+export default function WatchLaterButton({ videoId, videoType = 'vlog', user, size = 'icon', showLabel = false }) {
+  const { isInWatchLater, toggleMutation, disabled } = useWatchLater(videoId, videoType, user);
 
   if (!user) return null;
 
@@ -45,6 +52,8 @@ export default function WatchLaterButton({ videoId, videoType = 'vlog', user, si
     <Button
       variant="ghost"
       size={size}
+      aria-label={isInWatchLater ? 'Remove from Watch Later' : 'Save to Watch Later'}
+      disabled={disabled}
       onClick={(e) => {
         e.stopPropagation();
         e.preventDefault();
