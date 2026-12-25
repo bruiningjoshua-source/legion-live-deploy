@@ -1,10 +1,7 @@
 import React, { useState } from 'react';
-import { motion } from 'framer-motion';
-import { Globe, Lock, Calendar, Tag, Users, CheckCircle2, Sparkles, Loader2 } from 'lucide-react';
-import { base44 } from '@/api/base44Client';
-import { toast } from 'sonner';
+import { Globe, Lock, Tag, Users, CheckCircle2, Loader2 } from 'lucide-react';
 
-export default function StudioPublisher({ podcast, episode, onPublish }) {
+export default function StudioPublisher({ episode, onPublish, isSaving }) {
   const [form, setForm] = useState({
     title: episode?.title || '',
     description: episode?.description || '',
@@ -14,44 +11,11 @@ export default function StudioPublisher({ podcast, episode, onPublish }) {
     season_number: episode?.season_number || 1,
     episode_number: episode?.episode_number || 1,
     is_explicit: episode?.is_explicit || false,
-    is_published: false,
-    scheduled_publish_date: '',
     visibility: 'public',
   });
   const [newTag, setNewTag] = useState('');
   const [newGuest, setNewGuest] = useState('');
-  const [generating, setGenerating] = useState(false);
   const [publishMode, setPublishMode] = useState('now');
-
-  const generateShowNotes = async () => {
-    if (!form.title) return;
-    setGenerating(true);
-    const result = await base44.integrations.Core.InvokeLLM({
-      prompt: `Generate professional podcast show notes for an episode titled "${form.title}". 
-      ${form.description ? `Episode description: ${form.description}` : ''}
-      ${form.guests.length ? `Guests: ${form.guests.join(', ')}` : ''}
-      ${form.tags.length ? `Topics: ${form.tags.join(', ')}` : ''}
-      
-      Include: Episode summary, key talking points, timestamps placeholders (e.g. [00:00] Intro), 
-      resources mentioned, guest bios if applicable, call to action.
-      Make it engaging, SEO-optimized and professional.`,
-    });
-    setForm(f => ({ ...f, show_notes: result }));
-    setGenerating(false);
-    toast.success('Show notes generated!');
-  };
-
-  const generateDescription = async () => {
-    if (!form.title) return;
-    setGenerating(true);
-    const result = await base44.integrations.Core.InvokeLLM({
-      prompt: `Write a compelling 2-3 sentence podcast episode description for: "${form.title}". 
-      Make it hook the listener, use active voice, and include a teaser of what they'll learn/enjoy. Keep it under 200 characters for mobile display.`,
-    });
-    setForm(f => ({ ...f, description: result }));
-    setGenerating(false);
-    toast.success('Description generated!');
-  };
 
   const addTag = () => {
     if (newTag.trim() && !form.tags.includes(newTag.trim())) {
@@ -68,11 +32,11 @@ export default function StudioPublisher({ podcast, episode, onPublish }) {
   };
 
   const handlePublish = () => {
-    if (!form.title.trim()) { toast.error('Title is required'); return; }
+    if (!form.title.trim() || isSaving) return;
     onPublish?.({
       ...form,
-      is_published: publishMode !== 'draft',
-      scheduled_publish_date: publishMode === 'schedule' ? form.scheduled_publish_date : null,
+      title: form.title.trim(),
+      is_published: publishMode === 'now',
     });
   };
 
@@ -80,8 +44,9 @@ export default function StudioPublisher({ podcast, episode, onPublish }) {
     <div className="space-y-6">
       {/* Title */}
       <div>
-        <label className="text-white/50 text-xs uppercase tracking-wide block mb-2">Episode Title *</label>
+        <label htmlFor="studio-episode-title" className="text-white/50 text-xs uppercase tracking-wide block mb-2">Episode Title *</label>
         <input
+          id="studio-episode-title"
           value={form.title}
           onChange={e => setForm(f => ({ ...f, title: e.target.value }))}
           placeholder="Give your episode a compelling title..."
@@ -92,12 +57,10 @@ export default function StudioPublisher({ podcast, episode, onPublish }) {
       {/* Description */}
       <div>
         <div className="flex items-center justify-between mb-2">
-          <label className="text-white/50 text-xs uppercase tracking-wide">Description</label>
-          <button onClick={generateDescription} disabled={generating || !form.title} className="flex items-center gap-1 text-xs text-purple-400 hover:text-purple-300 disabled:opacity-40 transition-colors">
-            <Sparkles className="w-3 h-3" /> AI Write
-          </button>
+          <label htmlFor="studio-episode-description" className="text-white/50 text-xs uppercase tracking-wide">Description</label>
         </div>
         <textarea
+          id="studio-episode-description"
           value={form.description}
           onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
           placeholder="Brief episode description..."
@@ -109,13 +72,10 @@ export default function StudioPublisher({ podcast, episode, onPublish }) {
       {/* Show Notes */}
       <div>
         <div className="flex items-center justify-between mb-2">
-          <label className="text-white/50 text-xs uppercase tracking-wide">Show Notes</label>
-          <button onClick={generateShowNotes} disabled={generating || !form.title} className="flex items-center gap-1 text-xs text-purple-400 hover:text-purple-300 disabled:opacity-40 transition-colors">
-            {generating ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
-            AI Generate Full Notes
-          </button>
+          <label htmlFor="studio-episode-notes" className="text-white/50 text-xs uppercase tracking-wide">Show Notes</label>
         </div>
         <textarea
+          id="studio-episode-notes"
           value={form.show_notes}
           onChange={e => setForm(f => ({ ...f, show_notes: e.target.value }))}
           placeholder="Full show notes with links, timestamps, resources..."
@@ -189,30 +149,31 @@ export default function StudioPublisher({ podcast, episode, onPublish }) {
       </div>
 
       {/* Explicit toggle */}
-      <label className="flex items-center justify-between cursor-pointer py-3 border-t border-white/[0.06]">
+      <div className="flex items-center justify-between py-3 border-t border-white/[0.06]">
         <div>
           <p className="text-white/70 text-sm">Explicit Content</p>
           <p className="text-white/30 text-xs">Contains strong language or mature themes</p>
         </div>
-        <div
+        <button
+          type="button" role="switch" aria-label="Explicit Content" aria-checked={form.is_explicit}
           onClick={() => setForm(f => ({ ...f, is_explicit: !f.is_explicit }))}
           className={`w-10 h-6 rounded-full transition-colors ${form.is_explicit ? 'bg-red-500' : 'bg-white/10'} relative`}
         >
           <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-transform ${form.is_explicit ? 'translate-x-5' : 'translate-x-1'}`} />
-        </div>
-      </label>
+        </button>
+      </div>
 
       {/* Publish mode */}
       <div>
         <label className="text-white/50 text-xs uppercase tracking-wide block mb-3">Publish</label>
-        <div className="grid grid-cols-3 gap-2 mb-4">
+        <div className="grid grid-cols-2 gap-2 mb-4">
           {[
             { id: 'now', label: 'Publish Now', icon: Globe },
-            { id: 'schedule', label: 'Schedule', icon: Calendar },
             { id: 'draft', label: 'Save Draft', icon: Lock },
           ].map(({ id, label, icon: Icon }) => (
             <button
               key={id}
+              aria-pressed={publishMode === id}
               onClick={() => setPublishMode(id)}
               className={`flex flex-col items-center gap-1.5 py-3 rounded-xl border text-xs font-medium transition-all ${
                 publishMode === id
@@ -225,25 +186,17 @@ export default function StudioPublisher({ podcast, episode, onPublish }) {
           ))}
         </div>
 
-        {publishMode === 'schedule' && (
-          <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }}>
-            <input
-              type="datetime-local"
-              value={form.scheduled_publish_date}
-              onChange={e => setForm(f => ({ ...f, scheduled_publish_date: e.target.value }))}
-              className="w-full bg-white/[0.04] border border-white/[0.08] rounded-xl px-4 py-2.5 text-white text-sm outline-none focus:border-amber-500/50"
-            />
-          </motion.div>
-        )}
       </div>
 
       {/* Publish button */}
+      <p className="text-xs text-white/50">Scheduled publishing is not available. Save a draft to publish it later from Episodes.</p>
       <button
         onClick={handlePublish}
-        className="w-full py-3.5 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 text-white font-bold text-sm hover:opacity-90 transition-opacity flex items-center justify-center gap-2"
+        disabled={isSaving || !form.title.trim()}
+        className="w-full py-3.5 rounded-xl bg-gradient-to-r from-amber-600 to-orange-600 text-white font-bold text-sm hover:opacity-90 disabled:opacity-50 transition-opacity flex items-center justify-center gap-2"
       >
-        <CheckCircle2 className="w-4 h-4" />
-        {publishMode === 'now' ? 'Publish Episode' : publishMode === 'schedule' ? 'Schedule Episode' : 'Save Draft'}
+        {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+        {isSaving ? 'Saving…' : publishMode === 'now' ? 'Publish Episode' : 'Save Draft'}
       </button>
     </div>
   );

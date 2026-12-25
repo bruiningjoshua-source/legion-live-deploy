@@ -2,10 +2,10 @@ import React, { useState, useMemo } from 'react';
 import { base44 } from '@/api/base44Client';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { createPageUrl } from '@/utils';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Skeleton } from "@/components/ui/skeleton";
 import { 
   Sparkles, 
-  Play, 
   Share2,
   Eye,
   Gift,
@@ -34,9 +34,17 @@ function HighlightCard({ highlight, creator, onPublish, onDelete }) {
   const TypeIcon = typeConfig.icon;
 
   const shareHighlight = async () => {
-    const url = `${window.location.origin}${createPageUrl(`WatchHighlight?id=${highlight.id}`)}`;
-    await navigator.clipboard.writeText(url);
-    toast.success('Link copied!');
+    const url = new URL(createPageUrl('Highlights'), window.location.origin);
+    url.searchParams.set('id', highlight.id);
+    try {
+      if (navigator.share) await navigator.share({ title: highlight.title, url: url.href });
+      else {
+        await navigator.clipboard.writeText(url.href);
+        toast.success('Link copied');
+      }
+    } catch (error) {
+      if (error.name !== 'AbortError') toast.error('Could not share this highlight.');
+    }
   };
 
   return (
@@ -54,16 +62,6 @@ function HighlightCard({ highlight, creator, onPublish, onDelete }) {
               <TypeIcon className={`w-12 h-12 text-${typeConfig.color}-400/50`} />
             </div>
           )}
-
-          {/* Play overlay */}
-          <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-            <motion.div
-              whileHover={{ scale: 1.1 }}
-              className={`w-14 h-14 bg-gradient-to-br from-${typeConfig.color}-500 to-${typeConfig.color}-600 rounded-full flex items-center justify-center shadow-xl`}
-            >
-              <Play className="w-6 h-6 text-white fill-white ml-1" />
-            </motion.div>
-          </div>
 
           {/* Type badge */}
           <div className="absolute top-3 left-3">
@@ -130,14 +128,16 @@ function HighlightCard({ highlight, creator, onPublish, onDelete }) {
                   <CheckCircle className="w-4 h-4" />
                 </motion.button>
               )}
-              <motion.button
+              {highlight.is_published && <motion.button
+                type="button"
+                aria-label="Share highlight"
                 whileHover={{ scale: 1.05 }}
                 whileTap={{ scale: 0.95 }}
                 onClick={shareHighlight}
                 className="p-1.5 rounded-lg bg-white/10 text-white/60 hover:bg-white/20"
               >
                 <Share2 className="w-4 h-4" />
-              </motion.button>
+              </motion.button>}
               {onDelete && (
                 <motion.button
                   whileHover={{ scale: 1.05 }}
@@ -157,6 +157,8 @@ function HighlightCard({ highlight, creator, onPublish, onDelete }) {
 }
 
 export default function Highlights() {
+  const [params] = useSearchParams();
+  const sharedId = params.get('id');
   const [showMine, setShowMine] = useState(false);
   const queryClient = useQueryClient();
 
@@ -165,9 +167,10 @@ export default function Highlights() {
     queryFn: () => base44.auth.me()
   });
 
-  const { data: highlights = [], isLoading } = useQuery({
-    queryKey: ['highlights', showMine, user?.email],
+  const { data: highlights = [], isLoading, isError } = useQuery({
+    queryKey: ['highlights', sharedId, showMine, user?.email],
     queryFn: async () => {
+      if (sharedId) return base44.entities.AutoHighlight.filter({ id: sharedId, is_published: true }, '-created_date', 1);
       if (showMine && user?.email) {
         return base44.entities.AutoHighlight.filter({ creator_id: user.email }, '-created_date', 100);
       }
@@ -228,7 +231,9 @@ export default function Highlights() {
         </motion.div>
 
         {/* Toggle */}
-        {user && (
+        {sharedId ? <div className="mb-6 text-center">
+          <Link to={createPageUrl('Highlights')} className="text-sm font-semibold text-amber-200 underline">Browse all highlights</Link>
+        </div> : user && (
           <div className="flex justify-center mb-8">
             <div className="inline-flex bg-white/5 backdrop-blur-xl border border-white/10 p-1 rounded-xl">
               <button
@@ -252,7 +257,7 @@ export default function Highlights() {
         )}
 
         {/* Grid */}
-        {isLoading ? (
+        {isError ? <p role="alert" className="py-10 text-center text-white/70">Highlights could not be loaded.</p> : isLoading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {[...Array(6)].map((_, i) => (
               <Skeleton key={i} className="aspect-[4/3] rounded-2xl bg-white/10" />
@@ -270,8 +275,8 @@ export default function Highlights() {
                   <HighlightCard
                     highlight={highlight}
                     creator={creatorMap[highlight.creator_id]}
-                    onPublish={showMine ? (h) => publishMutation.mutate(h) : null}
-                    onDelete={showMine ? (h) => deleteMutation.mutate(h) : null}
+                    onPublish={!sharedId && showMine ? (h) => publishMutation.mutate(h) : null}
+                    onDelete={!sharedId && showMine ? (h) => deleteMutation.mutate(h) : null}
                   />
                 </motion.div>
               ))}
@@ -280,7 +285,7 @@ export default function Highlights() {
           <GlassCard className="text-center py-16" glowColor="pink">
             <Sparkles className="w-16 h-16 text-pink-400/30 mx-auto mb-4" />
             <h3 className="text-white font-semibold text-xl mb-2">
-              {showMine ? 'No Highlights Yet' : 'No Highlights Found'}
+              {sharedId ? 'Highlight unavailable' : showMine ? 'No Highlights Yet' : 'No Highlights Found'}
             </h3>
             <p className="text-white/50">
               {showMine 

@@ -1,23 +1,12 @@
 import React, { useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { base44 } from '@/api/base44Client';
 import { createPageUrl } from '@/utils';
 import { useQuery } from '@tanstack/react-query';
 import {
-  Gamepad2, Search, Flame, Trophy, Users, Eye, Play,
-  Zap, ChevronRight, Radio, TrendingUp
+  Gamepad2, Search, Flame, Trophy, Users, Eye, Play, ChevronRight, Radio
 } from 'lucide-react';
 import GamingStreamCard from '@/components/gaming/GamingStreamCard';
-import { GAME_CATEGORIES } from '@/components/gaming/SeededGameLibrary';
-
-const GAMING_CATEGORIES = [
-  { id: 'all', label: 'All Games', icon: Gamepad2 },
-  { id: 'action', label: 'Action', icon: Zap },
-  { id: 'puzzle', label: 'Puzzle', icon: Trophy },
-  { id: 'strategy', label: 'Strategy', icon: TrendingUp },
-  { id: 'casual', label: 'Casual', icon: Play },
-  { id: 'sports', label: 'Sports', icon: Users },
-];
 
 function formatCount(n) {
   if (!n) return '0';
@@ -75,9 +64,11 @@ function FeaturedGameCard({ stream }) {
 }
 
 export default function GamingHub() {
+  const [params] = useSearchParams();
+  const initialSearch = params.get('search') || '';
   const [selectedCategory, setSelectedCategory] = useState('all');
-  const [search, setSearch] = useState('');
-  const [showSearch, setShowSearch] = useState(false);
+  const [search, setSearch] = useState(initialSearch);
+  const [showSearch, setShowSearch] = useState(!!initialSearch);
 
   // Live gaming streams
   const { data: liveStreams = [] } = useQuery({
@@ -106,6 +97,7 @@ export default function GamingHub() {
         platforms: g.platforms,
         is_mobile: g.is_mobile,
         release_year: g.release_year,
+        genres: g.genres || [],
       }));
     },
     staleTime: 5 * 60_000,
@@ -122,17 +114,11 @@ export default function GamingHub() {
     staleTime: 10 * 60_000,
   });
 
-  const filteredStreams = useMemo(() => {
-    let result = liveStreams;
-    if (selectedCategory !== 'all') {
-      result = result.filter(s => s.category?.toLowerCase() === selectedCategory.toLowerCase());
-    }
-    if (search) {
-      const q = search.toLowerCase();
-      result = result.filter(s => s.title?.toLowerCase().includes(q) || s.creator_id?.toLowerCase().includes(q));
-    }
-    return result;
-  }, [liveStreams, selectedCategory, search]);
+  const genres = useMemo(() => [...new Set(gameLibrary.flatMap(game => game.genres))].sort(), [gameLibrary]);
+  const searchTerm = search.trim().toLowerCase();
+  const filteredStreams = liveStreams.filter(stream => !searchTerm || [stream.title, stream.game_name].some(value => value?.toLowerCase().includes(searchTerm)));
+  const filteredGames = gameLibrary.filter(game =>
+    (selectedCategory === 'all' || game.genres.includes(selectedCategory)) && game.title.toLowerCase().includes(searchTerm));
 
   const featuredStream = filteredStreams[0];
 
@@ -164,11 +150,9 @@ export default function GamingHub() {
                 <button onClick={() => setShowSearch(true)} className="text-white/60 hover:text-white transition-colors">
                   <Search className="w-5 h-5" />
                 </button>
-                <Link to={createPageUrl('GoLive')}>
-                  <button className="flex items-center gap-1 bg-gradient-to-r from-purple-500 to-pink-500 text-white text-xs font-bold px-3 h-9 rounded-lg">
+                <Link to={createPageUrl('GoLive?mode=gaming')} className="flex items-center gap-1 bg-gradient-to-r from-purple-500 to-pink-500 text-white text-xs font-bold px-3 h-9 rounded-lg">
                     <Radio className="w-3.5 h-3.5" />
                     Go Live
-                  </button>
                 </Link>
               </div>
             </div>
@@ -176,22 +160,22 @@ export default function GamingHub() {
         </div>
 
         {/* Category tabs */}
-        <div className="flex gap-2 px-4 pb-3 overflow-x-auto scrollbar-hide items-center">
-          {GAME_CATEGORIES.map(cat => (
+        {genres.length > 0 && <div className="flex gap-2 px-4 pb-3 overflow-x-auto scrollbar-hide items-center" role="group" aria-label="Filter the game catalog by genre">
+          {['all', ...genres].map(genre => (
             <button
-              key={cat.id}
-              onClick={() => setSelectedCategory(cat.id)}
+              key={genre}
+              aria-pressed={selectedCategory === genre}
+              onClick={() => setSelectedCategory(genre)}
               className={`flex-shrink-0 px-4 py-1.5 rounded-full text-sm font-medium transition-all flex items-center gap-1.5 ${
-                selectedCategory === cat.id
+                selectedCategory === genre
                   ? 'bg-gradient-to-r from-purple-500 to-pink-500 text-white shadow-lg shadow-purple-500/30'
                   : 'bg-white/[0.08] text-white/80 hover:bg-white/[0.15] border border-white/10'
               }`}
             >
-              <cat.icon className="w-3.5 h-3.5" />
-              {cat.label}
+              {genre === 'all' ? 'All Games' : genre}
             </button>
           ))}
-        </div>
+        </div>}
       </div>
 
       <div className="px-4 pt-4 space-y-6">
@@ -238,8 +222,9 @@ export default function GamingHub() {
                 Browse More <ChevronRight className="w-3 h-3" />
               </Link>
             </div>
+            {filteredGames.length === 0 && <p className="text-sm text-white/60">No games match these filters.</p>}
             <div className="grid grid-cols-3 gap-3">
-              {gameLibrary.slice(0, 9).map(game => (
+              {filteredGames.slice(0, 9).map(game => (
                 <Link key={game.id} to={createPageUrl('GamesExpo')} className="block">
                   <div className="relative rounded-xl overflow-hidden bg-white/[0.05] border border-white/[0.08] hover:border-purple-400/30 transition-all" style={{ aspectRatio: '1/1' }}>
                     {game.icon_url && (

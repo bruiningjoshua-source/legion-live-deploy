@@ -26,7 +26,6 @@ export default function HostLiveControls({ stream, streamId, roomSettings, saveS
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['stream', streamId] });
       toast.success('Stream updated');
-      setEditTitle(false);
     },
     onError: error => toast.error(error.message || 'Update failed'),
   });
@@ -54,22 +53,29 @@ export default function HostLiveControls({ stream, streamId, roomSettings, saveS
         <div>
           <div className="flex items-center justify-between mb-2">
             <span className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: "rgba(255,255,255,0.40)" }}>Stream Title</span>
-            <button onClick={() => setEditTitle(v => !v)} className="flex items-center gap-1 text-xs font-semibold" style={{ color: "#f5a623" }}>
+            <button type="button" disabled={updateMutation.isPending} onClick={() => {
+              if (!editTitle) setNewTitle(stream?.title || '');
+              setEditTitle(!editTitle);
+            }} className="flex items-center gap-1 text-xs font-semibold" style={{ color: "#f5a623" }}>
               <Edit3 className="w-3 h-3" />{editTitle ? "Cancel" : "Edit"}
             </button>
           </div>
           {editTitle ? (
-            <div className="flex gap-2">
-              <input type="text" value={newTitle} onChange={e => setNewTitle(e.target.value)} maxLength={100}
+            <form className="flex gap-2" onSubmit={event => {
+              event.preventDefault();
+              if (!newTitle.trim() || updateMutation.isPending) return;
+              updateMutation.mutate({ title: newTitle.trim() }, { onSuccess: () => setEditTitle(false) });
+            }}>
+              <input type="text" aria-label="Stream title" value={newTitle} onChange={e => setNewTitle(e.target.value)} maxLength={100} disabled={updateMutation.isPending}
                 placeholder="Stream title…" autoFocus
                 className="flex-1 rounded-xl px-3 py-2 text-white text-sm outline-none"
                 style={{ background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)", caretColor: "#f5a623" }}
               />
-              <button onClick={() => updateMutation.mutate({ title: newTitle.trim() })} disabled={!newTitle.trim() || updateMutation.isPending}
+              <button type="submit" disabled={!newTitle.trim() || updateMutation.isPending}
                 className="ll-btn ll-btn-primary !h-10 !px-5 text-sm">
                 Save
               </button>
-            </div>
+            </form>
           ) : (
             <p className="text-white text-sm font-medium">{stream?.title || "No title set"}</p>
           )}
@@ -102,17 +108,21 @@ export default function HostLiveControls({ stream, streamId, roomSettings, saveS
             </button>
           </div>
           {showPin && (
-            <div className="flex gap-2 mb-2">
-              <input type="text" value={pinText} onChange={e => setPinText(e.target.value)} maxLength={200}
+            <form className="flex gap-2 mb-2" onSubmit={event => {
+              event.preventDefault();
+              if (!pinText.trim() || updateMutation.isPending) return;
+              updateMutation.mutate({ action: 'pin', value: pinText.trim() }, { onSuccess: () => { setPinText(''); setShowPin(false); } });
+            }}>
+              <input type="text" aria-label="Message to pin in chat" value={pinText} onChange={e => setPinText(e.target.value)} maxLength={200} disabled={updateMutation.isPending}
                 placeholder="Message to pin in chat…"
                 className="flex-1 rounded-xl px-3 py-2 text-white text-sm outline-none"
                 style={{ background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)", caretColor: "#f5a623" }}
               />
-              <button onClick={() => updateMutation.mutate({ action: 'pin', value: pinText.trim() }, { onSuccess: () => setShowPin(false) })} disabled={!pinText.trim() || updateMutation.isPending}
+              <button type="submit" disabled={!pinText.trim() || updateMutation.isPending}
                 className="ll-btn ll-btn-primary !h-10 !px-5 text-sm">
                 Pin
               </button>
-            </div>
+            </form>
           )}
           {roomSettings?.pinned_message && (
             <div className="flex items-start gap-2 p-2.5 rounded-xl" style={{ background: "rgba(245,166,35,0.10)", border: "1px solid rgba(245,166,35,0.22)" }}>

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { base44 } from '@/api/base44Client';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
 import { toast } from 'sonner';
 import { Button } from "@/components/ui/button";
@@ -22,11 +22,15 @@ import VideoCommentSystem from '@/components/community/VideoCommentSystem';
 import RecommendedVideos from '@/components/video/RecommendedVideos';
 
 export default function WatchVideo() {
+  const [params] = useSearchParams();
+  const { state } = useLocation();
+  const videoId = params.get('id');
+  const contentType = params.get('type') === 'music' ? 'music' : null;
+  return <WatchVideoDetail key={JSON.stringify([videoId, contentType])} videoId={videoId} contentType={contentType} startPlaying={state?.autoPlay === true} />;
+}
+
+function WatchVideoDetail({ videoId, contentType, startPlaying }) {
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
-  const urlParams = new URLSearchParams(window.location.search);
-  const videoId = urlParams.get('id');
-  const contentType = urlParams.get('type'); // 'music' or null for video
 
   const isMusic = contentType === 'music';
 
@@ -38,22 +42,22 @@ export default function WatchVideo() {
   });
 
   const viewTrackedRef = useRef(false);
+  const historyTrackedRef = useRef(null);
   const [autoplay, setAutoplay] = useState(() => {
     const saved = localStorage.getItem('video_autoplay');
     return saved !== 'false';
   });
   const [videoEnded, setVideoEnded] = useState(false);
-  const autoplayTimerRef = useRef(null);
 
-  const { data: video } = useQuery({
+  const { data: video, isLoading, isError } = useQuery({
     queryKey: ['video', videoId, contentType],
     queryFn: async () => {
       if (isMusic) {
         const items = await base44.entities.Music.filter({ id: videoId }, null, 1);
-        return items[0];
+        return items[0] || null;
       } else {
         const videos = await base44.entities.VlogVideo.filter({ id: videoId }, null, 1);
-        return videos[0];
+        return videos[0] || null;
       }
     },
     enabled: !!videoId,
@@ -61,7 +65,6 @@ export default function WatchVideo() {
     refetchOnWindowFocus: false
   });
 
-  // Track view count once on mount and log to watch history
   React.useEffect(() => {
     if (!video || viewTrackedRef.current) return;
     viewTrackedRef.current = true;
@@ -76,9 +79,12 @@ export default function WatchVideo() {
       }).catch(err => console.error('View count update failed:', err));
     }
 
-    // Log to watch history if user is authenticated
-    if (user?.email) {
-      base44.entities.WatchHistory.create({
+  }, [video, videoId, isMusic]);
+
+  useEffect(() => {
+    if (!video || !user?.email || historyTrackedRef.current === user.email) return;
+    historyTrackedRef.current = user.email;
+    base44.entities.WatchHistory.create({
         user_email: user.email,
         video_id: videoId,
         video_type: isMusic ? 'music' : 'vlog',
@@ -86,9 +92,9 @@ export default function WatchVideo() {
         progress_percent: 0,
         last_position_seconds: 0,
         completed: false
-      }).catch(err => console.error('Watch history logging failed:', err));
-    }
-  }, [video, videoId, isMusic, user?.email]);
+    }).then(() => queryClient.invalidateQueries({ queryKey: ['watch-history', user.email] }))
+      .catch(err => console.error('Watch history logging failed:', err));
+  }, [video, videoId, isMusic, user?.email, queryClient]);
 
   const { data: creator } = useQuery({
     queryKey: ['video-creator', video?.creator_id],
@@ -153,31 +159,6 @@ export default function WatchVideo() {
   useEffect(() => {
     localStorage.setItem('video_autoplay', autoplay.toString());
   }, [autoplay]);
-
-  // Reset video ended state when video changes
-  useEffect(() => {
-    setVideoEnded(false);
-    viewTrackedRef.current = false;
-    if (autoplayTimerRef.current) {
-      clearTimeout(autoplayTimerRef.current);
-    }
-  }, [videoId]);
-
-  // Handle autoplay navigation when video ends
-  useEffect(() => {
-    if (!videoEnded || !autoplay) return;
-    
-    // Set a short delay before auto-navigating (like YouTube)
-    autoplayTimerRef.current = setTimeout(() => {
-      // Navigation happens via RecommendedVideos onVideoSelect callback
-    }, 3000);
-    
-    return () => {
-      if (autoplayTimerRef.current) {
-        clearTimeout(autoplayTimerRef.current);
-      }
-    };
-  }, [videoEnded, autoplay]);
 
   const likeMutation = useMutation({
     mutationFn: async () => {
@@ -273,7 +254,15 @@ export default function WatchVideo() {
     window.open(link, '_blank');
   };
 
-  if (!video) return null;
+  if (isLoading) return <p role="status" className="p-6 text-amber-100">Loading video…</p>;
+  if (!video) return (
+    <div className="p-6 text-amber-100">
+      <p role="alert">{isError ? 'Could not load this video.' : 'This video is unavailable.'}</p>
+      <Link to={createPageUrl('TheAmphitheatre')} className="text-amber-400 underline">Back to Amphitheatre</Link>
+    </div>
+  );
+
+  const musicSource = video.audio_url || video.video_url;
 
   return (
     <div className="min-h-screen bg-[#050508] pb-12">
@@ -287,17 +276,18 @@ export default function WatchVideo() {
             }`}>
               {isMusic ? (
                 // Music content - embed YouTube player if audio_url is a YouTube link
-                video.audio_url ? (
-                  video.audio_url.includes('youtube') || video.audio_url.includes('youtu.be') ? (
+                musicSource ? (
+                  /youtube\.com|youtu\.be/i.test(musicSource) ? (
                     <YouTubePlayer
-                      url={video.audio_url}
+                      url={musicSource}
                       poster={video.cover_url || video.thumbnail_url}
                       className="aspect-video"
                       onEnded={() => setVideoEnded(true)}
                     />
                   ) : (
                     <VideoPlayer 
-                      src={video.audio_url}
+                      src={musicSource}
+                      autoPlay={startPlaying}
                       poster={video.cover_url || video.thumbnail_url}
                       className="w-full h-full"
                       onEnded={() => setVideoEnded(true)}
@@ -313,6 +303,7 @@ export default function WatchVideo() {
                 video.video_url ? (
                   <VideoPlayer 
                     src={video.video_url}
+                    autoPlay={startPlaying}
                     poster={video.thumbnail_url}
                     className="w-full h-full"
                     onEnded={() => setVideoEnded(true)}
@@ -447,14 +438,7 @@ export default function WatchVideo() {
                  currentVideo={video}
                  autoplay={autoplay}
                  onAutoplayChange={setAutoplay}
-                 onVideoSelect={(nextVideo) => {
-                   if (autoplay && videoEnded) {
-                     const url = nextVideo.contentType === 'music' 
-                       ? `WatchVideo?id=${nextVideo.id}&type=music`
-                       : `WatchVideo?id=${nextVideo.id}`;
-                     navigate(createPageUrl(url));
-                   }
-                 }}
+                 videoEnded={videoEnded}
                />
              </div>
 

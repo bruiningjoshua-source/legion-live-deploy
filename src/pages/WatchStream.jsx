@@ -5,10 +5,10 @@ import { base44 } from '@/api/base44Client';
 import { supabase } from '@/lib/supabase/supabaseCore';
 import { useAuth } from '@/lib/supabase/SupabaseAuthContext';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { createPageUrl } from '@/utils';
 import { Button } from "@/components/ui/button";
-import { FlipHorizontal, Gift, Mic, MicOff, Radio, Settings2, Shield, Trophy, Volume2 } from 'lucide-react';
+import { FlipHorizontal, Gift, Mic, MicOff, Radio, ScreenShare, Settings2, Shield, Trophy, Volume2 } from 'lucide-react';
 import { AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 import {
@@ -49,6 +49,7 @@ import LegionAREngine from '@/components/stream/LegionAREngine';
 import StreamToolsRail, { StreamToolButton } from '@/components/stream/StreamToolsRail';
 import useBroadcastTools from '@/components/stream/useBroadcastTools';
 import usePrivateReplay from '@/components/stream/usePrivateReplay';
+import { DEFAULT_PANEL_SEATS, isMultiPanelStream } from '@/lib/panel-seats.mjs';
 
 const readRoomTools = (streamId, action, extra) => base44.functions.invoke('liveRoomTools', { streamId, action, ...extra }).then(result => result.data);
 const guestPublishId = (streamId, email) => `${streamId}_${`guest_${email.toLowerCase().replace(/[^a-z0-9]/g, '_')}`.slice(0, 60)}`;
@@ -67,8 +68,13 @@ function GuestAudio({ stream, volume, resumeSignal }) {
 }
 
 export default function WatchStream() {
-  const urlParams = new URLSearchParams(window.location.search);
+  const [urlParams] = useSearchParams();
   const streamId = urlParams.get('id');
+  const viewerCleanupRef = useRef(null);
+  return <WatchStreamRoom key={streamId} streamId={streamId} viewerCleanupRef={viewerCleanupRef} />;
+}
+
+function WatchStreamRoom({ streamId, viewerCleanupRef }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { minimize } = useMiniPlayer();
@@ -85,7 +91,6 @@ export default function WatchStream() {
   const [liveStream, setLiveStream] = useState(null);
   const [playbackError, setPlaybackError] = useState(null);
   const [playbackAttempt, setPlaybackAttempt] = useState(0);
-  const viewerCleanupRef = useRef(null);
   const [ppvLocked, setPpvLocked] = useState(false);   // gated behind a PPV ticket
   const [floatingReactions, setFloatingReactions] = useState([]);
   const [showEndDialog, setShowEndDialog] = useState(false);
@@ -129,7 +134,7 @@ export default function WatchStream() {
   const [showChannelPoints, setShowChannelPoints] = useState(false);
   const [entranceViewer, setEntranceViewer] = useState(null);
   const [showHostControls, setShowHostControls] = useState(false);
-  const [showRoomTools, setShowRoomTools] = useState(false);
+  const [roomToolSection, setRoomToolSection] = useState(null);
   const [showHostProfile, setShowHostProfile] = useState(false);
   const [showWishlist, setShowWishlist] = useState(false);
   const [showMagicPanel, setShowMagicPanel] = useState(false);
@@ -227,6 +232,7 @@ export default function WatchStream() {
   const hostEmail = stream?.creator_email || creator?.user_email;
   const isHost = !userPending && !!user?.email && user.email.toLowerCase() === hostEmail?.toLowerCase();
   const canEndLive = stream?.status === 'live' && isHost;
+  const hasLocalMic = !!localBroadcast?.getAudioTracks().some(track => track.readyState === 'live');
   const isModerator = !userPending && !isHost && streamMods.some(m => m.email === user?.email);
   const canModerate = isHost || isModerator;
   const broadcast = useBroadcastTools(streamId, isHost ? localBroadcast : null);
@@ -240,6 +246,18 @@ export default function WatchStream() {
     retry: false,
   });
   const roomSettings = roomTools?.settings || {};
+  const multiPanel = isMultiPanelStream(stream?.stream_type);
+  const seatCountMutation = useMutation({
+    mutationFn: value => readRoomTools(streamId, 'panel_seat_count', { value }),
+    onSuccess: async data => {
+      await queryClient.cancelQueries({ queryKey: settingsKey });
+      queryClient.setQueryData(settingsKey, current => ({ ...current, ...data }));
+    },
+    onError: error => toast.error(error.message || 'Could not change the panel size.'),
+  });
+  const panelSeatCount = seatCountMutation.isPending
+    ? seatCountMutation.variables
+    : roomSettings.panel_seat_count ?? DEFAULT_PANEL_SEATS;
   const saveSetting = async (action, value) => {
     if (!isHost && !(isModerator && action === 'chat_lock')) return;
     const data = await readRoomTools(streamId, action, { value });
@@ -273,9 +291,8 @@ export default function WatchStream() {
 
   // ── Multi-guest panel: seats + join requests, real data + realtime sync ──
   const [panelSeats, setPanelSeats] = useState([]);     // stream_panel_seats rows
-  const [panelSeatCount, setPanelSeatCount] = useState(6);
   useEffect(() => {
-    if (!streamId || !['multi_panel','audio_live'].includes(stream?.stream_type)) return;
+    if (!streamId || (!multiPanel && stream?.stream_type !== 'audio_live')) return;
     let active = true;
     const load = async () => {
       const { data } = await supabase.from('stream_panel_seats').select('*').eq('stream_id', streamId);
@@ -389,7 +406,7 @@ export default function WatchStream() {
   }, [panelSeats, streamId]);
 
   useEffect(() => {
-    if (!streamId || !isHost || !['multi_panel','audio_live'].includes(stream?.stream_type)) return;
+    if (!streamId || !isHost || (!multiPanel && stream?.stream_type !== 'audio_live')) return;
     let active = true;
     const load = async () => {
       const { data } = await supabase.from('stream_join_requests')
@@ -425,10 +442,19 @@ export default function WatchStream() {
   const shareStream = useCallback(async () => {
     const url = `${window.location.origin}${createPageUrl('WatchStream')}?id=${streamId}`;
     try {
-      if (navigator.share) await navigator.share({ title: stream?.title || 'Legion Live', url });
-      else { await navigator.clipboard.writeText(url); toast.success('Stream link copied'); }
-    } catch { /* user cancelled */ }
+      if (navigator.share) {
+        await navigator.share({ title: stream?.title || 'Legion Live', url });
+        return;
+      }
+      await navigator.clipboard.writeText(url);
+      return 'Stream link copied';
+    } catch (error) {
+      if (error?.name !== 'AbortError') throw new Error('Could not share the stream link.');
+    }
   }, [streamId, stream?.title]);
+  const shareFromButton = () => shareStream().then(message => {
+    if (message) toast.success(message);
+  }).catch(error => toast.error(error.message));
 
   // Enforce moderation on THIS user (kick/ban forces out; mute/cam applies).
   useEffect(() => {
@@ -660,7 +686,7 @@ export default function WatchStream() {
   // Host heartbeat: the stream reaper ends streams with no heartbeat for ~90s.
   // GoLive only beats until it navigates here, so the broadcasting host must
   // keep beating from the live room or viewers get "Stream Ended" ~2 min in.
-  const isBroadcasting = !!localBroadcast;
+  const isBroadcasting = isHost && !!(localBroadcast || liveStream);
   useEffect(() => {
     if (!isBroadcasting || stream?.status !== 'live' || !streamId) return;
     const ping = () => {
@@ -710,13 +736,17 @@ export default function WatchStream() {
   );
 
   const _sendGift = useSendGift({ user, wallet, creator, stream, creatorCanReceiveGifts });
-  const sendGift = ({ gift, quantity }) => {
+  const sendGift = (gift, quantity) => {
+    if (_sendGift.isPending) return;
     setShowGiftPanel(false);
-    setGiftAnimation({ gift, sender: user?.full_name || 'Anonymous', quantity });
-    setRecentGifts(g => [{...gift, sender_email: user?.email, sender_name: user?.full_name, quantity, created_at: new Date().toISOString()}, ...g].slice(0,20));
-    // Trigger lottery entry if send_gift lottery is active
-    if (lotteryGiftCallbackRef.current) lotteryGiftCallbackRef.current();
-    _sendGift.mutate({ gift, quantity });
+    return _sendGift.mutateAsync({ gift, quantity }, {
+      onSuccess: result => {
+        if (!result.receiptRecorded) return;
+        setGiftAnimation({ gift, sender: user?.full_name || 'Anonymous', quantity });
+        setRecentGifts(gifts => [{...gift, sender_email: user?.email, sender_name: user?.full_name, quantity, created_at: new Date().toISOString()}, ...gifts].slice(0,20));
+        lotteryGiftCallbackRef.current?.();
+      },
+    });
   };
 
   const followMutation = useToggleFollow({ user, creator, isFollowing });
@@ -810,6 +840,8 @@ export default function WatchStream() {
         stream={stream}
         creator={creator}
         isHost={isHost}
+        onLeave={() => navigate(createPageUrl('Home'))}
+        onConfirmed={() => queryClient.invalidateQueries({ queryKey: ['stream', streamId] })}
         chatSlot={<div className="mx-auto max-w-sm px-3 pb-4">{chat}</div>}
       />
     );
@@ -875,7 +907,7 @@ export default function WatchStream() {
           isHost={isHost}
           seatParticipants={panelParticipants}
           seatStates={seatStates}
-          seatCount={panelSeatCount}
+          seatCount={6}
           onRequestSeat={(seatIndex) => callPanelSeat('request', { seatIndex, targetName: user?.full_name })}
           onInviteToPanel={(seatIndex) => {
             const next = joinRequests[0];
@@ -885,7 +917,7 @@ export default function WatchStream() {
         />
       ) : null}
       {isAudioOnly ? <audio ref={attachVideoElement} autoPlay /> : (
-        <video ref={attachVideoElement} autoPlay playsInline className="absolute inset-0 size-full object-contain" />
+        <video ref={attachVideoElement} autoPlay playsInline className={multiPanel ? 'sr-only' : 'absolute inset-0 size-full object-contain'} />
       )}
       {Object.entries(guestRemoteStreams).map(([seatIndex, source]) => Number(seatIndex) !== myOccupiedSeat?.seat_index && (
         <GuestAudio key={seatIndex} stream={source} volume={playbackVolume} resumeSignal={resumeSignal} />
@@ -931,14 +963,8 @@ export default function WatchStream() {
         onViewerListClick={() => setShowViewerList(true)}
         onClose={() => navigate(createPageUrl('Home'))}
         onEndLive={canEndLive ? () => setShowEndDialog(true) : undefined}
-        endingLive={_endStream.isPending || savingBeforeEnd || !creator}
-        onShare={async () => {
-          const url = `${window.location.origin}${createPageUrl('WatchStream')}?id=${streamId}`;
-          try {
-            if (navigator.share) await navigator.share({ title: stream?.title || 'Legion Live', url });
-            else { await navigator.clipboard.writeText(url); toast.success('Stream link copied'); }
-          } catch { /* user cancelled */ }
-        }}
+        endingLive={_endStream.isPending || savingBeforeEnd}
+        onShare={shareFromButton}
         onMinimize={() => {
           // Pop the stream into the floating mini-player and go home
           const ms = liveStreamRef.current || (videoRef.current && videoRef.current.srcObject);
@@ -957,8 +983,8 @@ export default function WatchStream() {
           {(roomSettings.topic || showDuration || roomSettings.youtube_id || (isHost && replay.status === 'recording')) && <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-white/10 py-2 text-xs text-white/75">
             {roomSettings.topic && <p className="min-w-0 flex-1 truncate" title={roomSettings.topic}>{roomSettings.topic}</p>}
             {showDuration && <span className="font-mono tabular-nums text-amber-200">Live {new Date(elapsed * 1000).toISOString().slice(11, 19)}</span>}
-            {roomSettings.youtube_id && <button type="button" className="rounded bg-white/10 px-2 py-1 text-white" onClick={() => setShowRoomTools(true)}>Watch together</button>}
-            {isHost && replay.status === 'recording' && <button type="button" className="rounded bg-red-500/15 px-2 py-1 font-medium text-red-200" onClick={() => setShowRoomTools(true)}>Recording</button>}
+            {roomSettings.youtube_id && <button type="button" className="rounded bg-white/10 px-2 py-1 text-white" onClick={() => setRoomToolSection('YouTube')}>Watch together</button>}
+            {isHost && replay.status === 'recording' && <button type="button" className="rounded bg-red-500/15 px-2 py-1 font-medium text-red-200" onClick={() => setRoomToolSection('Recorder')}>Recording</button>}
           </div>}
           {stream?.tip_goal_amount > 0 && (
           <div className="border-t border-white/10 py-2">
@@ -1005,7 +1031,7 @@ export default function WatchStream() {
           onEmojiClick={(emoji) => {
             setFloatingReactions(prev => [...prev.slice(-15), { id: Date.now() + Math.random(), emoji }]);
           }}
-          onMenuClick={() => setShowRoomTools(true)}
+          onMenuClick={() => setRoomToolSection('')}
           onGiftClick={isHost ? undefined : () => {
             if (creatorCanReceiveGifts) {
               setShowGiftPanel(true);
@@ -1029,11 +1055,7 @@ export default function WatchStream() {
               streamId={streamId}
               creatorId={creator?.id}
               onClose={() => setShowGiftPanel(false)}
-              onSendGift={(gift, qty) => {
-                setShowGiftPanel(false);
-                setGiftAnimation({ gift, sender: user?.full_name || 'Anonymous', quantity: qty });
-                _sendGift.mutate({ gift, quantity: qty });
-              }}
+              onSendGift={sendGift}
             />
           </div>
         )}
@@ -1049,17 +1071,17 @@ export default function WatchStream() {
         />
       )}
 
-      {stream?.stream_type === 'multi_panel' && (
+      {multiPanel && (
+        <div className="absolute inset-x-0 bottom-[max(3.5rem,env(safe-area-inset-bottom))] top-[max(6.75rem,env(safe-area-inset-top))] sm:inset-x-[8%]">
         <BigoMultiPanel
-          streamId={streamId}
           isHost={isHost}
           hostCreator={creator}
-          currentUser={user}
           panelParticipants={panelParticipants}
           seatStates={seatStates}
           seatCount={panelSeatCount}
-          onChangeSeatCount={setPanelSeatCount}
-          onShare={shareStream}
+          onChangeSeatCount={isHost ? size => { if (size !== panelSeatCount) seatCountMutation.mutate(size); } : undefined}
+          seatCountDisabled={seatCountMutation.isPending}
+          onShare={shareFromButton}
           onToggleSeatLock={(seatIndex, locked) => callPanelSeat(locked ? 'lock' : 'unlock', { seatIndex })}
           onRequestSeat={(seatIndex) => callPanelSeat('request', { seatIndex, targetName: user?.full_name })}
           onInviteToPanel={(seatIndex) => {
@@ -1071,11 +1093,11 @@ export default function WatchStream() {
           onKickParticipant={(participant, seatIndex) => callPanelSeat('remove_occupant', { seatIndex })}
           selfEmail={user?.email}
           hostMediaStream={localBroadcast || liveStream}
-          hostCameraOn={isHost ? myGuestCameraOn : true}
           guestMediaStreams={guestMedia && myOccupiedSeat ? { ...guestRemoteStreams, [myOccupiedSeat.seat_index]: guestMedia } : guestRemoteStreams}
           guestCameraStates={myOccupiedSeat ? { [myOccupiedSeat.seat_index]: myGuestCameraOn } : undefined}
           onToggleOwnCamera={guestMedia ? () => toggleMyGuestCamera().catch(error => toast.error(error.message)) : undefined}
         />
+        </div>
       )}
 
       {stream?.platform_type === 'affiliate_marketplace' && !isHost && (
@@ -1115,7 +1137,7 @@ export default function WatchStream() {
           creatorEmail={creator?.user_email}
           isHost={isHost}
           currentUserIsMod={isModerator}
-          viewers={liveViewers}
+          viewers={panelParticipants.filter(participant => participant?.email && participant.email !== user?.email)}
           moderators={streamMods}
           onClose={() => setShowModerationPanel(false)}
           onKickViewer={(v) => moderate('kick', v.email || v.user_email)}
@@ -1148,15 +1170,16 @@ export default function WatchStream() {
         />
       )}
 
-      <RoomToolsSheet open={showRoomTools} onClose={() => setShowRoomTools(false)} isHost={isHost} isModerator={isModerator}
-        isSignedIn={!!user?.email} accountKey={user?.email} hasCamera={!!localBroadcast && !isAudioOnly} hasMic={!!localBroadcast}
+      <RoomToolsSheet open={roomToolSection !== null} initialSection={roomToolSection || null} onClose={() => setRoomToolSection(null)} isHost={isHost} isModerator={isModerator}
+        isSignedIn={!!user?.email} accountKey={user?.email} hasCamera={!!localBroadcast && !isAudioOnly} hasMic={hasLocalMic}
         hasGuestCamera={!!guestMedia && !!myOccupiedSeat && !isAudioOnly} guestCameraOn={myGuestCameraOn} toggleGuestCamera={toggleMyGuestCamera}
         settings={roomSettings} saveSetting={saveSetting} broadcast={broadcast} replay={replay}
         relayActive={roomTools?.relayActive} toggleSimulcast={key => setRelay(roomTools?.relayActive ? 'stop' : 'start', key)}
         playbackVolume={playbackVolume} setPlaybackVolume={!localBroadcast ? setPlaybackVolume : undefined} restoreSound={enableSound}
         toggleMirror={toggleMirror} mirrored={cameraMirrored} brightness={brightness} setBrightness={setBrightness} zoom={zoom} setZoom={setZoom}
         showChat={showChat} toggleChat={() => setShowChat(value => !value)} showUsers={() => setShowViewerList(true)} share={shareStream}
-        showManagement={() => isHost ? setShowHostControls(true) : setShowModerationPanel(true)} showEffects={openEffects}
+        showManagement={isHost ? () => setShowHostControls(true) : undefined}
+        showModeration={canModerate ? () => setShowModerationPanel(true) : undefined} showEffects={openEffects}
         showDuration={showDuration} toggleDuration={() => setShowDuration(value => !value)}
         sendSupport={message => readRoomTools(streamId, 'support', { message })} viewerCount={stream.viewer_count} peakViewers={stream.peak_viewers} />
 
@@ -1174,14 +1197,20 @@ export default function WatchStream() {
       <StreamToolsRail enabled={isHost}
         className="left-[max(0.5rem,env(safe-area-inset-left))] bottom-[calc(max(0.5rem,env(safe-area-inset-bottom))+3.75rem)] top-[calc(max(0.5rem,env(safe-area-inset-top))+8.75rem)] sm:left-[max(1.25rem,env(safe-area-inset-left))]">
         {toolTarget => <>
-          {toolTarget && localBroadcast && stream?.status === 'live' && createPortal(
+          {toolTarget && isHost && localBroadcast && stream?.status === 'live' && createPortal(
             <div role="group" aria-label="Camera and microphone" className="grid gap-0.5">
-              <StreamToolButton icon={broadcast.micMuted ? MicOff : Mic} onClick={() => {
+              {hasLocalMic && <StreamToolButton icon={broadcast.micMuted ? MicOff : Mic} onClick={() => {
                 try { broadcast.toggleMic(); }
                 catch (error) { toast.error(error.message); }
               }}>
                 {broadcast.micMuted ? 'Unmute mic' : 'Mute mic'}
-              </StreamToolButton>
+              </StreamToolButton>}
+              {stream.category === 'gaming' && !isAudioOnly && navigator.mediaDevices?.getDisplayMedia && (
+                <StreamToolButton icon={ScreenShare} disabled={!broadcast.videoReady && !broadcast.screenStream}
+                  onClick={() => broadcast.toggleScreen().catch(error => toast.error(error.message || 'Could not share your screen.'))}>
+                  {broadcast.screenStream ? 'Stop sharing' : 'Share screen'}
+                </StreamToolButton>
+              )}
             </div>, toolTarget
           )}
           {isHost && localBroadcast && !isAudioOnly && (

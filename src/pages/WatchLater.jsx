@@ -6,6 +6,8 @@ import { Loader2, Trash2 } from 'lucide-react';
 import { Button } from "@/components/ui/button";
 import { toast } from 'sonner';
 import AmphitheatreSidebar from '@/components/amphitheatre/AmphitheatreSidebar';
+import { Link } from 'react-router-dom';
+import { loadLibraryMedia, watchUrl } from '@/components/video/libraryMedia';
 
 export default function WatchLater() {
   const queryClient = useQueryClient();
@@ -16,35 +18,25 @@ export default function WatchLater() {
     staleTime: 5 * 60 * 1000
   });
 
-  const { data: watchLater = [], isLoading } = useQuery({
+  const { data: watchLater = [], isLoading, isError } = useQuery({
     queryKey: ['watch-later', user?.email],
     queryFn: async () => {
       if (!user?.email) return [];
       const results = await base44.entities.WatchLater.filter({ user_email: user.email }, '-added_at', 100);
-      return results || [];
+      return loadLibraryMedia(results);
     },
     enabled: !!user?.email,
     staleTime: 2 * 60 * 1000
   });
 
-  const { data: videos = {} } = useQuery({
-    queryKey: ['watch-later-videos'],
-    queryFn: async () => {
-      const allVideos = await base44.entities.VlogVideo.list('-created_date', 1000);
-      return allVideos.reduce((acc, v) => { acc[v.id] = v; return acc; }, {});
-    },
-    staleTime: 5 * 60 * 1000
-  });
-
   const removeMutation = useMutation({
     mutationFn: (id) => base44.entities.WatchLater.delete(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['watch-later'] });
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['watch-later'] });
       toast.success('Removed from Watch Later');
-    }
+    },
+    onError: () => toast.error('Could not remove this saved video'),
   });
-
-  const laterVideos = watchLater.map(w => videos[w.video_id]).filter(Boolean);
 
   if (isLoading) {
     return (
@@ -63,27 +55,29 @@ export default function WatchLater() {
       <div className="flex-1 max-w-2xl mx-auto px-4">
         <div className="mb-8">
           <h1 className="text-3xl font-bold text-white mb-2">Watch Later</h1>
-          <p className="text-stone-400">{laterVideos.length} videos saved</p>
+          {!isError && <p className="text-stone-400">{watchLater.length} videos saved</p>}
         </div>
 
-        {laterVideos.length > 0 ? (
+        {isError ? <p role="alert" className="text-red-400">Could not load Watch Later.</p> : watchLater.length > 0 ? (
           <div className="space-y-4">
-            {laterVideos.map((video, i) => (
-              <div key={video.id} className="flex gap-4 bg-stone-800/30 rounded-lg p-4 border border-stone-700">
-                <div className="w-40 h-24 rounded-lg overflow-hidden flex-shrink-0 bg-stone-900">
-                  {video.thumbnail_url ? (
-                    <img src={video.thumbnail_url} alt="" className="w-full h-full object-cover" />
-                  ) : null}
-                </div>
-                <div className="flex-1 min-w-0">
-                  <h3 className="text-white font-medium line-clamp-2 hover:text-amber-300">{video.title}</h3>
-                  <p className="text-stone-400 text-sm mt-1">{video.creator?.display_name || 'Creator'}</p>
-                  <p className="text-stone-500 text-xs mt-1">{video.view_count || 0} views</p>
-                </div>
+            {watchLater.map(({ entry, media: video }) => (
+              <div key={entry.id} className="flex gap-4 bg-stone-800/30 rounded-lg p-4 border border-stone-700">
+                {video ? (
+                  <Link to={watchUrl(video.id, entry.video_type)} className="flex flex-1 min-w-0 gap-4 text-white font-medium hover:text-amber-300">
+                    <div className="w-24 sm:w-40 aspect-video rounded-lg overflow-hidden flex-shrink-0 bg-stone-900">
+                      {(video.thumbnail_url || video.cover_url) && (
+                        <img src={video.thumbnail_url || video.cover_url} alt="" className="w-full h-full object-cover" />
+                      )}
+                    </div>
+                    <span className="line-clamp-2 self-start">{video.title}</span>
+                  </Link>
+                ) : <p className="flex-1 text-stone-400">Video unavailable</p>}
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => removeMutation.mutate(watchLater[i].id)}
+                  aria-label={`Remove ${video?.title || 'unavailable video'} from Watch Later`}
+                  disabled={removeMutation.isPending}
+                  onClick={() => removeMutation.mutate(entry.id)}
                   className="text-red-400 hover:text-red-300"
                 >
                   <Trash2 className="w-4 h-4" />

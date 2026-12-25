@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { base44 } from '@/api/base44Client';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
@@ -23,7 +23,6 @@ import {
 import { toast } from 'sonner';
 import formatCount from '@/components/shared/FormatCount';
 import MonetizationShowcase from '@/components/monetization/MonetizationShowcase';
-import ViewerSpendingIncentives from '@/components/monetization/ViewerSpendingIncentives';
 import ReferralDashboard from '@/components/monetization/ReferralDashboard';
 import CreatorPayoutOptimizer from '@/components/monetization/CreatorPayoutOptimizer';
 import CustomTierEditor from '@/components/monetization/CustomTierEditor';
@@ -31,21 +30,16 @@ import LimitedTimeOfferManager from '@/components/monetization/LimitedTimeOfferM
 import TipRewardManager from '@/components/monetization/TipRewardManager';
 import MilestoneAlertManager from '@/components/monetization/MilestoneAlertManager';
 import CreatorEarningsProjection from '@/components/monetization/CreatorEarningsProjection';
+import HostDashboardState from '@/components/shared/HostDashboardState';
 
 export default function CreatorMonetization() {
   const queryClient = useQueryClient();
-  const [tierSettings, setTierSettings] = useState({
-    bronze: { price: 4.99, perks: ['Custom badge', 'Exclusive emotes'] },
-    silver: { price: 9.99, perks: ['All Bronze perks', 'Ad-free viewing', 'Early access'] },
-    gold: { price: 19.99, perks: ['All Silver perks', 'Priority chat', '1-on-1 Q&A'] }
-  });
-
-  const { data: user } = useQuery({
+  const { data: user, isPending: userPending, isError: userError, refetch: refetchUser } = useQuery({
     queryKey: ['current-user'],
     queryFn: () => base44.auth.me()
   });
 
-  const { data: creator } = useQuery({
+  const { data: creator, isLoading: creatorLoading, isError: creatorError, refetch: refetchCreator } = useQuery({
     queryKey: ['my-creator', user?.email],
     queryFn: async () => {
       if (!user?.email) return null;
@@ -55,7 +49,7 @@ export default function CreatorMonetization() {
     enabled: !!user?.email
   });
 
-  const { data: subscription } = useQuery({
+  const { data: subscription, isLoading: subscriptionLoading, isError: subscriptionError, refetch: refetchSubscription } = useQuery({
     queryKey: ['creator-subscription', user?.email],
     queryFn: async () => {
       if (!user?.email) return null;
@@ -69,22 +63,24 @@ export default function CreatorMonetization() {
     enabled: !!user?.email
   });
 
-  const { data: subscribers = [] } = useQuery({
+  const isAdmin = user?.role === 'admin';
+  const isMonetizationActive = isAdmin || subscription?.status === 'active';
+  const { data: subscribers = [], isLoading: subscribersLoading, isError: subscribersError, refetch: refetchSubscribers } = useQuery({
     queryKey: ['my-subscribers', creator?.id],
     queryFn: () => base44.entities.ViewerSubscription.filter({ creator_id: creator.id }),
-    enabled: !!creator?.id && !!subscription
+    enabled: !!creator?.id && isMonetizationActive
   });
 
-  const { data: tips = [] } = useQuery({
+  const { data: tips = [], isLoading: tipsLoading, isError: tipsError, refetch: refetchTips } = useQuery({
     queryKey: ['my-tips', creator?.id],
     queryFn: () => base44.entities.Tip.filter({ receiver_creator_id: creator.id }, '-created_date', 50),
-    enabled: !!creator?.id && !!subscription
+    enabled: !!creator?.id && isMonetizationActive
   });
 
-  const { data: customTiers = [] } = useQuery({
+  const { data: customTiers = [], isLoading: tiersLoading, isError: tiersError, refetch: refetchTiers } = useQuery({
     queryKey: ['custom-tiers', user?.email],
     queryFn: () => base44.entities.CustomSubscriptionTier.filter({ creator_id: user.email }, 'tier_level'),
-    enabled: !!user?.email && !!subscription
+    enabled: !!user?.email && !!creator?.id && isMonetizationActive
   });
 
   const subscribeMutation = useMutation({
@@ -112,7 +108,7 @@ export default function CreatorMonetization() {
       }
 
       const response = await base44.functions.invoke('createCreatorMonetizationCheckout', {
-        planType,
+        plan: planType,
         creatorId: creator.id
       });
 
@@ -134,9 +130,9 @@ export default function CreatorMonetization() {
     }
   });
 
-  if (user === undefined || (user && creator === undefined)) {
-    return <div className="min-h-screen bg-[#050508]" />;
-  }
+  if (userPending || creatorLoading) return <HostDashboardState message="Loading Creator Monetization…" />;
+  if (userError) return <HostDashboardState message="Could not load your account." onRetry={() => refetchUser()} />;
+  if (creatorError) return <HostDashboardState message="Could not load your channel." onRetry={() => refetchCreator()} />;
 
   if (!user) {
     return (
@@ -164,9 +160,12 @@ export default function CreatorMonetization() {
     );
   }
 
-  const totalTipRevenue = tips.reduce((sum, tip) => sum + (tip.amount_usd || 0), 0);
-  const isAdmin = user?.role === 'admin';
-  const isMonetizationActive = isAdmin || (subscription?.status === 'active');
+  if (!isAdmin && subscriptionLoading) return <HostDashboardState message="Checking your monetization status…" />;
+  if (!isAdmin && subscriptionError) return <HostDashboardState message="Could not verify your monetization status." onRetry={() => refetchSubscription()} />;
+
+  const totalTipRevenue = tips.reduce((sum, tip) => sum + Number(tip.amount_usd || 0), 0);
+  const expiryDate = subscription?.expires_at || subscription?.expiry_date;
+  const planLabel = { monthly: 'Monthly Plan', yearly: 'Yearly Plan' }[subscription?.plan_type] || 'Creator plan';
 
   return (
     <div className="min-h-screen pb-24">
@@ -199,7 +198,7 @@ export default function CreatorMonetization() {
                 <div className="flex-1">
                   <h2 className="text-2xl font-bold text-white mb-2">Unlock Your Earning Potential</h2>
                   <p className="text-white/50 mb-6">
-                    Join thousands of creators earning $1k-$10k+/month. Subscribe now to activate all revenue streams.
+                    Choose a creator plan to unlock subscriber management and monetization tools.
                   </p>
 
                   <div className="grid md:grid-cols-2 gap-4">
@@ -220,7 +219,7 @@ export default function CreatorMonetization() {
                         disabled={subscribeMutation.isPending}
                         className="w-full bg-amber-600 hover:bg-amber-700"
                       >
-                        {user?.role === 'admin' ? 'Activate (Admin)' : 'Subscribe Monthly'}
+                        {subscribeMutation.isPending && subscribeMutation.variables === 'monthly' ? 'Opening checkout…' : 'Subscribe Monthly'}
                       </Button>
                     </div>
 
@@ -232,21 +231,22 @@ export default function CreatorMonetization() {
                       <div className="flex items-center justify-between mb-4">
                         <div>
                           <h3 className="text-white font-bold text-xl">Yearly</h3>
-                          <p className="text-white/40 text-sm">One-time payment</p>
+                          <p className="text-white/40 text-sm">Billed yearly</p>
                         </div>
                         <div className="text-right">
                           <p className="text-3xl font-bold text-white">$12</p>
-                          <p className="text-white/40 text-xs">for 365 days</p>
+                          <p className="text-white/40 text-xs">per year</p>
                         </div>
                       </div>
-                      <Button 
-                        onClick={() => subscribeMutation.mutate('yearly')}
-                        disabled={subscribeMutation.isPending}
+                      <Button
+                        disabled
+                        aria-describedby="yearly-checkout-status"
                         className="w-full bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-700 hover:to-amber-600"
                       >
                         <Sparkles className="w-4 h-4 mr-2" />
-                        {user?.role === 'admin' ? 'Activate (Admin)' : 'Get Yearly Access'}
+                        Yearly Checkout Unavailable
                       </Button>
+                      <p id="yearly-checkout-status" className="mt-2 text-sm text-white/60">Only monthly checkout is offered here for now.</p>
                     </div>
                   </div>
 
@@ -275,9 +275,9 @@ export default function CreatorMonetization() {
                     <div>
                       <h3 className="text-white font-bold text-lg">Monetization Active</h3>
                       <p className="text-white/50 text-sm">
-                        {isAdmin && !subscription ? 'Admin — Lifetime Access' : 
+                        {isAdmin && !subscription ? 'Admin access' :
                          subscription?.admin_activated ? `Granted by admin${subscription?.granted_by ? ` (${subscription.granted_by})` : ''}` :
-                         `${subscription?.plan_type === 'monthly' ? 'Monthly Plan' : 'Yearly Plan'} • Expires ${subscription?.expiry_date ? new Date(subscription.expiry_date).toLocaleDateString() : 'N/A'}`}
+                         `${planLabel}${expiryDate ? ` • Current period ends ${new Date(expiryDate).toLocaleDateString()}` : ''}`}
                       </p>
                     </div>
                   </div>
@@ -293,7 +293,7 @@ export default function CreatorMonetization() {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-white/50 text-sm">Subscribers</p>
-                      <p className="text-3xl font-bold text-white">{formatCount(subscribers.length)}</p>
+                      <p className="text-3xl font-bold text-white">{subscribersLoading || subscribersError ? '—' : formatCount(subscribers.length)}</p>
                     </div>
                     <Users className="w-12 h-12 text-blue-500" />
                   </div>
@@ -304,8 +304,8 @@ export default function CreatorMonetization() {
                 <CardContent className="pt-6">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-white/50 text-sm">Tips Received</p>
-                      <p className="text-3xl font-bold text-white">{formatCount(tips.length)}</p>
+                      <p className="text-white/50 text-sm">Recent Tips</p>
+                      <p className="text-3xl font-bold text-white">{tipsLoading || tipsError ? '—' : formatCount(tips.length)}</p>
                     </div>
                     <DollarSign className="w-12 h-12 text-green-500" />
                   </div>
@@ -316,8 +316,8 @@ export default function CreatorMonetization() {
                 <CardContent className="pt-6">
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-white/50 text-sm">Tip Revenue</p>
-                      <p className="text-3xl font-bold text-green-400">${totalTipRevenue.toFixed(2)}</p>
+                      <p className="text-white/50 text-sm">Recent Tip Total</p>
+                      <p className="text-3xl font-bold text-green-400">{tipsLoading || tipsError ? '—' : `$${totalTipRevenue.toFixed(2)}`}</p>
                     </div>
                     <TrendingUp className="w-12 h-12 text-green-500" />
                   </div>
@@ -351,24 +351,9 @@ export default function CreatorMonetization() {
                   <TrendingUp className="w-5 h-5 text-amber-400" />
                   Your Payout Tier
                 </CardTitle>
-                <p className="text-white/50 text-sm mt-2">All creators earn a flat 70% revenue share — higher tiers unlock exclusive perks</p>
               </CardHeader>
               <CardContent>
                 <CreatorPayoutOptimizer creatorEarningsUsd={creator?.total_earnings_denarii || 0} />
-              </CardContent>
-            </Card>
-
-            {/* Viewer Incentives Section */}
-            <Card className="bg-white/[0.03] backdrop-blur-xl border-white/[0.08] mb-8">
-              <CardHeader>
-                <CardTitle className="text-white flex items-center gap-2">
-                  <Users className="w-5 h-5 text-amber-400" />
-                  Viewer Spending Incentives
-                </CardTitle>
-                <p className="text-white/50 text-sm mt-2">Drive viewership growth with attractive rewards program</p>
-              </CardHeader>
-              <CardContent>
-                <ViewerSpendingIncentives userSpending={totalTipRevenue} />
               </CardContent>
             </Card>
 
@@ -398,7 +383,10 @@ export default function CreatorMonetization() {
                   <Trophy className="w-4 h-4" /> Milestones
                 </TabsTrigger>
                 <TabsTrigger value="subscribers" className="gap-1">
-                  <Users className="w-4 h-4" /> Subs
+                  <Users className="w-4 h-4" /> Subscribers
+                </TabsTrigger>
+                <TabsTrigger value="recent-tips" className="gap-1">
+                  <DollarSign className="w-4 h-4" /> Recent tips
                 </TabsTrigger>
               </TabsList>
 
@@ -414,11 +402,13 @@ export default function CreatorMonetization() {
                     </p>
                   </CardHeader>
                   <CardContent>
-                    <CustomTierEditor 
+                    {tiersLoading ? <HostDashboardState message="Loading subscription tiers…" /> : tiersError ? (
+                      <HostDashboardState message="Could not load subscription tiers." onRetry={() => refetchTiers()} />
+                    ) : <CustomTierEditor
                       creatorId={user?.email} 
                       existingTiers={customTiers}
                       onSave={() => queryClient.invalidateQueries({ queryKey: ['custom-tiers'] })}
-                    />
+                    />}
                   </CardContent>
                 </Card>
               </TabsContent>
@@ -480,7 +470,9 @@ export default function CreatorMonetization() {
                     <CardTitle className="text-white">Your Subscribers</CardTitle>
                   </CardHeader>
                   <CardContent>
-                    {subscribers.length > 0 ? (
+                    {subscribersLoading ? <HostDashboardState message="Loading subscribers…" /> : subscribersError ? (
+                      <HostDashboardState message="Could not load subscribers." onRetry={() => refetchSubscribers()} />
+                    ) : subscribers.length > 0 ? (
                       <div className="space-y-3">
                         {subscribers.map(sub => (
                           <div key={sub.id} className="flex items-center justify-between p-4 bg-white/[0.04] border border-white/[0.06] rounded-xl">
@@ -505,7 +497,9 @@ export default function CreatorMonetization() {
                     <CardTitle className="text-white">Recent Tips</CardTitle>
                   </CardHeader>
                   <CardContent>
-                    {tips.length > 0 ? (
+                    {tipsLoading ? <HostDashboardState message="Loading recent tips…" /> : tipsError ? (
+                      <HostDashboardState message="Could not load recent tips." onRetry={() => refetchTips()} />
+                    ) : tips.length > 0 ? (
                       <div className="space-y-3">
                         {tips.map(tip => (
                           <div key={tip.id} className="flex items-center justify-between p-4 bg-white/[0.04] border border-white/[0.06] rounded-xl">
@@ -516,7 +510,7 @@ export default function CreatorMonetization() {
                               {tip.message && <p className="text-white/50 text-sm">"{tip.message}"</p>}
                             </div>
                             <div className="text-right">
-                              <p className="text-green-400 font-bold text-lg">${(tip.amount_usd || 0).toFixed(2)}</p>
+                              <p className="text-green-400 font-bold text-lg">${Number(tip.amount_usd || 0).toFixed(2)}</p>
                               <p className="text-white/40 text-xs">
                                 {new Date(tip.created_date).toLocaleDateString()}
                               </p>

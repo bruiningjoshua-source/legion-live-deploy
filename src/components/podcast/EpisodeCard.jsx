@@ -1,7 +1,7 @@
 import React from 'react';
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Play, Pause, Clock, Headphones, MoreVertical, Pencil, Trash2, Eye, EyeOff, Users } from 'lucide-react';
+import { Play, Clock, Headphones, MoreVertical, Pencil, Trash2, Eye, EyeOff, Users } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 function formatDuration(seconds) {
@@ -13,36 +13,27 @@ function formatDuration(seconds) {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-export default function EpisodeCard({ episode, coverFallback, isPlaying, onPlay, isCreator = false, onEdit, onDelete, onTogglePublish }) {
+export default function EpisodeCard({ episode, coverFallback, isCurrent, onPlay, isCreator = false, onEdit, onDelete, onTogglePublish, actionsPending }) {
   return (
-    <div className={`flex items-start gap-3 p-3 rounded-xl transition-all ${isPlaying ? 'bg-amber-600/10 border border-amber-500/30' : 'bg-stone-800/30 hover:bg-stone-800/50 border border-transparent'}`}>
+    <div className={`flex items-start gap-3 p-3 rounded-xl transition-all ${isCurrent ? 'bg-amber-600/10 border border-amber-500/30' : 'bg-stone-800/30 hover:bg-stone-800/50 border border-transparent'}`}>
       {/* Cover / Play */}
-      <button onClick={onPlay} className="relative w-14 h-14 rounded-lg overflow-hidden shrink-0 group">
-        <img
-          src={episode.cover_art_url || coverFallback || ''}
+      <button type="button" onClick={onPlay} disabled={!episode.audio_url || isCurrent} aria-label={isCurrent ? `Selected episode: ${episode.title}` : `Play ${episode.title}`} className="relative w-14 h-14 rounded-lg bg-stone-700 overflow-hidden shrink-0 group">
+        {(episode.cover_art_url || coverFallback) && <img
+          src={episode.cover_art_url || coverFallback}
           alt=""
           className="w-full h-full object-cover"
           onError={(e) => { e.target.style.display = 'none'; }}
-        />
-        <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-          {isPlaying ? <Pause className="w-5 h-5 text-white" /> : <Play className="w-5 h-5 text-white ml-0.5" />}
+        />}
+        <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
+          {isCurrent ? <Headphones className="w-5 h-5 text-white" /> : <Play className="w-5 h-5 text-white ml-0.5" />}
         </div>
-        {isPlaying && (
-          <div className="absolute inset-0 bg-amber-600/30 flex items-center justify-center">
-            <div className="flex gap-0.5 items-end h-4">
-              <span className="w-1 bg-amber-400 rounded-full animate-pulse" style={{ height: '60%', animationDelay: '0ms' }} />
-              <span className="w-1 bg-amber-400 rounded-full animate-pulse" style={{ height: '100%', animationDelay: '150ms' }} />
-              <span className="w-1 bg-amber-400 rounded-full animate-pulse" style={{ height: '40%', animationDelay: '300ms' }} />
-            </div>
-          </div>
-        )}
       </button>
 
       {/* Info */}
       <div className="flex-1 min-w-0">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <h4 className={`font-semibold text-sm leading-tight ${isPlaying ? 'text-amber-300' : 'text-amber-100'}`}>
+            <h4 className={`font-semibold text-sm leading-tight ${isCurrent ? 'text-amber-300' : 'text-amber-100'}`}>
               S{episode.season_number || 1} E{episode.episode_number || '?'} · {episode.title}
             </h4>
             {episode.description && (
@@ -52,19 +43,19 @@ export default function EpisodeCard({ episode, coverFallback, isPlaying, onPlay,
           {isCreator && (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon" className="h-7 w-7 text-amber-400/50 shrink-0">
+                <Button variant="ghost" size="icon" aria-label={`Actions for ${episode.title}`} disabled={actionsPending} className="h-8 w-8 text-amber-400/70 shrink-0">
                   <MoreVertical className="w-4 h-4" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent className="bg-stone-900 border-amber-600/30">
-                <DropdownMenuItem onClick={onEdit} className="text-amber-200">
+              <DropdownMenuContent align="end" className="bg-stone-900 border-amber-600/30">
+                <DropdownMenuItem onSelect={onEdit} className="text-amber-200">
                   <Pencil className="w-3 h-3 mr-2" /> Edit
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={onTogglePublish} className="text-amber-200">
+                <DropdownMenuItem onSelect={onTogglePublish} disabled={!episode.is_published && !episode.audio_url} className="text-amber-200">
                   {episode.is_published ? <EyeOff className="w-3 h-3 mr-2" /> : <Eye className="w-3 h-3 mr-2" />}
                   {episode.is_published ? 'Unpublish' : 'Publish'}
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={onDelete} className="text-red-400">
+                <DropdownMenuItem onSelect={onDelete} className="text-red-400">
                   <Trash2 className="w-3 h-3 mr-2" /> Delete
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -72,6 +63,12 @@ export default function EpisodeCard({ episode, coverFallback, isPlaying, onPlay,
           )}
         </div>
 
+        {!isCreator && episode.show_notes && (
+          <details className="mt-2 text-xs text-amber-400/70">
+            <summary className="cursor-pointer">Show notes</summary>
+            <p className="mt-1 whitespace-pre-wrap break-words text-amber-100/80">{episode.show_notes}</p>
+          </details>
+        )}
         <div className="flex items-center gap-3 mt-2 text-xs text-amber-400/50">
           <span className="flex items-center gap-1"><Clock className="w-3 h-3" />{formatDuration(episode.duration_seconds)}</span>
           <span className="flex items-center gap-1"><Headphones className="w-3 h-3" />{episode.play_count || 0}</span>

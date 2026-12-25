@@ -4,8 +4,8 @@ import { base44 } from '@/api/base44Client';
 import { Monitor, Copy, Check, X, Loader2, AlertTriangle, ExternalLink } from 'lucide-react';
 import { toast } from 'sonner';
 
-export default function OBSSetupPanel({ user, creator, onClose, onStreamCreated }) {
-  const [title, setTitle] = useState('');
+export default function OBSSetupPanel({ user, creator, initialTitle, onClose, onOpenRoom }) {
+  const [title, setTitle] = useState(initialTitle || '');
   const [category, setCategory] = useState('gaming');
   const [loading, setLoading] = useState(false);
   const [obsData, setObsData] = useState(null);
@@ -16,23 +16,31 @@ export default function OBSSetupPanel({ user, creator, onClose, onStreamCreated 
 
   useEffect(() => {
     if (!gameQuery.trim() || selectedGame) { setGameResults([]); return; }
+    let active = true;
+    setGameResults([]);
     const t = setTimeout(async () => {
       try {
         const res = await base44.functions.invoke('listGames', { search: gameQuery.trim(), limit: 8 });
         const rows = res?.data?.games ?? res?.games ?? [];
-        setGameResults(rows);
+        if (active) setGameResults(rows);
       } catch { /* ignore search errors, non-critical */ }
     }, 300);
-    return () => clearTimeout(t);
+    return () => { active = false; clearTimeout(t); };
   }, [gameQuery, selectedGame]);
 
   const handleGenerateKey = async () => {
+    if (loading || obsData) return;
+    if (!user?.email) {
+      toast.error('Sign in to set up an OBS stream.');
+      return;
+    }
     if (!title.trim()) {
       toast.error('Stream title is required');
       return;
     }
 
     setLoading(true);
+    let draft;
     try {
       let creatorId = creator?.id;
 
@@ -51,13 +59,8 @@ export default function OBSSetupPanel({ user, creator, onClose, onStreamCreated 
         }
       }
 
-      // Clean up stale streams
-      if (creatorId) {
-        const stale = await base44.entities.Stream.filter({ creator_id: creatorId, status: 'live' }, '-created_date', 10);
-        for (const s of stale) {
-          await base44.entities.Stream.update(s.id, { status: 'ended', viewer_count: 0 });
-        }
-      }
+      const activeStreams = await base44.entities.Stream.filter({ creator_id: creatorId, status: 'live' }, null, 1);
+      if (activeStreams.length) throw new Error('End your current live stream before setting up OBS.');
 
       // Create stream record — starts as SCHEDULED (waiting lounge), not live.
       // It flips to live only once OBS is confirmed actually sending video, so
@@ -78,22 +81,24 @@ export default function OBSSetupPanel({ user, creator, onClose, onStreamCreated 
         total_gifts_received: 0,
         total_denarii_earned: 0,
       });
-
-      // Mark creator as live
-      // NOT marking is_live yet — the stream is 'scheduled' (lounge) until OBS's
-      // RTMP feed is actually confirmed. current_stream_id is set now so the
-      // creator's profile can link to the lounge/live page either way.
-      await base44.entities.Creator.update(creatorId, { current_stream_id: stream.id });
+      draft = stream;
 
       // Get OBS RTMP key
       const response = await base44.functions.invoke('getOBSStreamKey', { streamId: stream.id });
-      const data = response.data;
+      const data = response?.data ?? response;
+      if (!data?.obsServer || !data?.obsStreamKey) throw new Error('No OBS credentials were returned.');
 
-      setObsData({ ...data, stream });
-      onStreamCreated?.(stream);
+      await base44.entities.Creator.update(creatorId, { current_stream_id: stream.id });
+      setObsData({ obsServer: data.obsServer, obsStreamKey: data.obsStreamKey, stream });
       toast.success('OBS stream key generated!');
     } catch (err) {
-      console.error('[OBS Setup]', err);
+      if (draft) {
+        try {
+          await base44.entities.Stream.update(draft.id, { status: 'ended' });
+        } catch {
+          toast.error('Could not close the unfinished stream room.');
+        }
+      }
       toast.error(err.message || 'Failed to generate stream key');
     } finally {
       setLoading(false);
@@ -101,11 +106,20 @@ export default function OBSSetupPanel({ user, creator, onClose, onStreamCreated 
   };
 
   const copyToClipboard = async (text, field) => {
-    await navigator.clipboard.writeText(text);
-    setCopiedField(field);
-    toast.success('Copied!');
-    setTimeout(() => setCopiedField(null), 2000);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedField(field);
+      toast.success('Copied!');
+    } catch {
+      toast.error('Could not access the clipboard. Select the text to copy it manually.');
+    }
   };
+
+  useEffect(() => {
+    if (!copiedField) return;
+    const timeout = setTimeout(() => setCopiedField(null), 2000);
+    return () => clearTimeout(timeout);
+  }, [copiedField]);
 
   const CopyField = ({ label, value, fieldKey }) => (
     <div className="mb-3">
@@ -113,6 +127,8 @@ export default function OBSSetupPanel({ user, creator, onClose, onStreamCreated 
       <div className="flex items-center gap-2 bg-black/40 border border-white/10 rounded-xl px-3 py-2.5">
         <code className="flex-1 text-white text-xs break-all font-mono select-all">{value}</code>
         <button
+          type="button"
+          aria-label={`Copy ${label}`}
           onClick={() => copyToClipboard(value, fieldKey)}
           className="shrink-0 w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center active:scale-90 transition-transform"
         >
@@ -127,7 +143,7 @@ export default function OBSSetupPanel({ user, creator, onClose, onStreamCreated 
 
   return (
     <>
-      <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm" onClick={onClose} />
+      <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm" onClick={!loading && !obsData ? onClose : undefined} />
       <motion.div
         initial={{ y: '100%' }}
         animate={{ y: 0 }}
@@ -147,9 +163,9 @@ export default function OBSSetupPanel({ user, creator, onClose, onStreamCreated 
             <Monitor className="w-5 h-5 text-green-400" />
             <h2 className="text-white font-bold text-base">OBS / RTMP Setup</h2>
           </div>
-          <button onClick={onClose} className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center">
+          {!obsData && <button type="button" aria-label="Close OBS setup" onClick={onClose} disabled={loading} className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center disabled:opacity-40">
             <X className="w-4 h-4 text-white/60" />
-          </button>
+          </button>}
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 pb-4">
@@ -236,7 +252,7 @@ export default function OBSSetupPanel({ user, creator, onClose, onStreamCreated 
 
               <button
                 onClick={handleGenerateKey}
-                disabled={loading || !title.trim()}
+                disabled={loading || !user?.email || !title.trim()}
                 className="w-full py-3 rounded-xl bg-gradient-to-r from-green-500 to-emerald-600 text-white font-bold text-sm disabled:opacity-30 flex items-center justify-center gap-2 active:scale-[0.98] transition-transform"
               >
                 {loading ? (
@@ -256,7 +272,7 @@ export default function OBSSetupPanel({ user, creator, onClose, onStreamCreated 
                 <div className="flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                   <p className="text-amber-200/80 text-[11px] leading-relaxed">
-                    Your stream will go live as soon as OBS starts sending data. Make sure you're ready before connecting.
+                    Copy the credentials into OBS, then open the waiting room to check whether your stream is live or confirm it manually.
                   </p>
                 </div>
               </div>
@@ -281,13 +297,10 @@ export default function OBSSetupPanel({ user, creator, onClose, onStreamCreated 
                 fieldKey="key"
               />
 
-              {obsData.allUrls?.length > 1 && (
-                <CopyField
-                  label="Backup Server"
-                  value={obsData.allUrls[1]?.substring(0, obsData.allUrls[1].lastIndexOf('/')) || ''}
-                  fieldKey="backup"
-                />
-              )}
+              <button type="button" onClick={() => onOpenRoom(obsData.stream)}
+                className="w-full rounded-xl bg-green-600 py-3 text-sm font-semibold text-white">
+                Open stream room
+              </button>
 
               <div className="bg-white/[0.03] border border-white/[0.06] rounded-xl p-3 space-y-2">
                 <h3 className="text-white/80 text-xs font-bold">OBS Recommended Settings</h3>

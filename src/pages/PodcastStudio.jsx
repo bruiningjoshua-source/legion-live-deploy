@@ -7,13 +7,16 @@ import { createPageUrl } from '@/utils';
 import {
   Mic, Headphones, BarChart3, Plus, Trash2,
   Upload, Play, Users, TrendingUp, ChevronRight,
-  Rss, Star, Eye, Clock, Loader2, Layers, Edit3, Globe, Wand2, Search, ExternalLink, SlidersHorizontal, X
+  Rss, Star, Eye, Loader2, Layers, Edit3, Globe, Wand2, Search, ExternalLink, SlidersHorizontal, X
 } from 'lucide-react';
 import { toast } from 'sonner';
 import StudioRecorder from '@/components/podcast/StudioRecorder';
 import StudioAudioEditor from '@/components/podcast/StudioAudioEditor';
 import StudioPublisher from '@/components/podcast/StudioPublisher';
 import PodcastAudioPlayer from '@/components/podcast/PodcastAudioPlayer';
+import EpisodeCard from '@/components/podcast/EpisodeCard';
+import EpisodeUploadDialog from '@/components/podcast/EpisodeUploadDialog';
+import { readAudioDuration, uploadPodcastFile } from '@/components/podcast/podcastUploads';
 
 const NAV_ITEMS = [
   { id: 'shows', label: 'My Shows', icon: Headphones },
@@ -55,12 +58,19 @@ export default function PodcastStudio() {
   const [editingPodcast, setEditingPodcast] = useState(null);
   const [playingEpisode, setPlayingEpisode] = useState(null);
   const [playlist, setPlaylist] = useState([]);
+  const [editingEpisode, setEditingEpisode] = useState(null);
+  const [uploadingAudio, setUploadingAudio] = useState(false);
+  const [recorderBusy, setRecorderBusy] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
+  const [audioUploadError, setAudioUploadError] = useState('');
+  const [coverUploadError, setCoverUploadError] = useState('');
   const [episodeSearch, setEpisodeSearch] = useState('');
   const [episodeStatus, setEpisodeStatus] = useState('all');
 
   // Studio workflow state
   const [studioTab, setStudioTab] = useState('record'); // record | edit | publish
   const [recordedUrl, setRecordedUrl] = useState(null);
+  const [recordedDuration, setRecordedDuration] = useState(0);
   const [editedData, setEditedData] = useState(null);
 
   // Podcast form
@@ -68,8 +78,8 @@ export default function PodcastStudio() {
     title: '', description: '', category: 'entertainment', cover_art_url: '', is_explicit: false, website_url: ''
   });
 
-  const { data: user } = useQuery({ queryKey: ['current-user'], queryFn: () => base44.auth.me() });
-  const { data: creator } = useQuery({
+  const { data: user, isPending: userPending, isError: userError, refetch: refetchUser } = useQuery({ queryKey: ['current-user'], queryFn: () => base44.auth.me() });
+  const { data: creator, isLoading: creatorLoading, isError: creatorError, refetch: refetchCreator } = useQuery({
     queryKey: ['my-creator', user?.email],
     queryFn: async () => {
       const c = await base44.entities.Creator.filter({ user_email: user.email }, null, 1);
@@ -84,8 +94,8 @@ export default function PodcastStudio() {
     enabled: !!creator?.id
   });
 
-  const { data: allEpisodes = [] } = useQuery({
-    queryKey: ['all-episodes', creator?.id],
+  const { data: allEpisodes = [], isLoading: episodesLoading, isError: episodesError, refetch: refetchEpisodes } = useQuery({
+    queryKey: ['all-episodes', creator?.id, podcasts.map(podcast => podcast.id).sort()],
     queryFn: async () => {
       if (!podcasts.length) return [];
       const eps = await Promise.all(podcasts.map(p => base44.entities.PodcastEpisode.filter({ podcast_id: p.id })));
@@ -100,45 +110,114 @@ export default function PodcastStudio() {
       : base44.entities.Podcast.create({ ...data, creator_id: creator.id }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['my-podcasts'] });
+      queryClient.invalidateQueries({ queryKey: ['all-podcasts'] });
       setShowCreatePodcast(false);
       setEditingPodcast(null);
       toast.success(editingPodcast ? 'Podcast updated!' : 'Podcast created!');
-    }
+    },
+    onError: () => toast.error('Could not save the show. Try again.'),
   });
 
+  const studioPodcast = podcasts.find(podcast => podcast.id === selectedPodcast?.id) || (!selectedPodcast ? podcasts[0] : null);
+  const invalidateEpisodes = podcastId => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ['all-episodes'] }),
+    queryClient.invalidateQueries({ queryKey: ['podcast-episodes', podcastId] }),
+  ]);
+
   const saveEpisodeMutation = useMutation({
-    mutationFn: (data) => base44.entities.PodcastEpisode.create({
-      ...data,
-      podcast_id: selectedPodcast?.id || podcasts[0]?.id,
-      creator_id: creator?.id,
-      audio_url: recordedUrl,
-    }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['all-episodes'] });
-      setRecordedUrl(null); setStudioTab('record');
-      toast.success('Episode published!');
+    mutationFn: data => base44.entities.PodcastEpisode.create(data),
+    onSuccess: async (_, data) => {
+      await invalidateEpisodes(data.podcast_id);
+      setRecordedUrl(null);
+      setRecordedDuration(0);
+      setEditedData(null);
+      setStudioTab('record');
+      setSelectedPodcast(podcasts.find(podcast => podcast.id === data.podcast_id) || null);
+      setEpisodeSearch('');
+      setEpisodeStatus('all');
+      toast.success(data.is_published ? 'Episode published!' : 'Draft saved!');
       setActiveNav('episodes');
-    }
+    },
+    onError: () => toast.error('Could not save the episode. Try again.'),
+  });
+
+  const episodeActionMutation = useMutation({
+    mutationFn: ({ episode, action }) => action === 'delete'
+      ? base44.entities.PodcastEpisode.delete(episode.id)
+      : base44.entities.PodcastEpisode.update(episode.id, { is_published: !episode.is_published }),
+    onSuccess: async (_, { episode, action }) => {
+      if (action === 'delete') {
+        setPlayingEpisode(current => current?.id === episode.id ? null : current);
+        setPlaylist(current => current.filter(item => item.id !== episode.id));
+      }
+      await invalidateEpisodes(episode.podcast_id);
+      toast.success(action === 'delete' ? 'Episode deleted' : episode.is_published ? 'Episode unpublished' : 'Episode published');
+    },
+    onError: () => toast.error('Could not update the episode. Try again.'),
   });
 
   const deletePodcastMutation = useMutation({
     mutationFn: (id) => base44.entities.Podcast.delete(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['my-podcasts'] })
+    onSuccess: (_, id) => {
+      setSelectedPodcast(current => current?.id === id ? null : current);
+      setPlayingEpisode(current => current?.podcast_id === id ? null : current);
+      setPlaylist(current => current.filter(episode => episode.podcast_id !== id));
+      queryClient.invalidateQueries({ queryKey: ['my-podcasts'] });
+      queryClient.invalidateQueries({ queryKey: ['all-podcasts'] });
+      invalidateEpisodes(id);
+    },
+    onError: () => toast.error('Could not delete the show. Try again.'),
   });
 
-  const handleCoverUpload = async (e) => {
-    const file = e.target.files?.[0]; if (!file) return;
-    const result = await base44.integrations.Core.UploadFile({ file });
-    setPodForm(p => ({ ...p, cover_art_url: result.file_url }));
+  const receiveAudio = (url, duration = 0) => {
+    setRecordedUrl(url);
+    setRecordedDuration(duration);
+    setEditedData(null);
+    setAudioUploadError('');
+    setStudioTab('edit');
+  };
+
+  const handleAudioUpload = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || uploadingAudio) return;
+    setUploadingAudio(true);
+    setAudioUploadError('');
+    try {
+      const url = await uploadPodcastFile(file, 'audio');
+      receiveAudio(url, await readAudioDuration(file));
+    } catch (error) {
+      setAudioUploadError(error.message);
+    } finally {
+      setUploadingAudio(false);
+    }
+  };
+
+  const handleCoverUpload = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || uploadingCover || savePodcastMutation.isPending) return;
+    setUploadingCover(true);
+    setCoverUploadError('');
+    try {
+      const url = await uploadPodcastFile(file, 'image');
+      setPodForm(current => ({ ...current, cover_art_url: url }));
+    } catch (error) {
+      setCoverUploadError(error.message);
+    } finally {
+      setUploadingCover(false);
+    }
   };
 
   const openCreatePodcast = useCallback((pod = null) => {
     setEditingPodcast(pod);
+    setCoverUploadError('');
     setPodForm(pod ? { title: pod.title || '', description: pod.description || '', category: pod.category || 'entertainment', cover_art_url: pod.cover_art_url || '', is_explicit: pod.is_explicit || false, website_url: pod.website_url || '' } : { title: '', description: '', category: 'entertainment', cover_art_url: '', is_explicit: false, website_url: '' });
     setShowCreatePodcast(true);
   }, []);
 
   const startEpisode = () => {
+    if (uploadingAudio || recorderBusy || saveEpisodeMutation.isPending) return;
     if (!podcasts.length) {
       toast.error('Create a show before recording an episode.');
       openCreatePodcast();
@@ -159,6 +238,9 @@ export default function PodcastStudio() {
     return matchesShow && matchesStatus && episode.title?.toLowerCase().includes(episodeSearch.toLowerCase());
   });
   const topEpisode = [...allEpisodes].sort((a, b) => (b.play_count || 0) - (a.play_count || 0))[0];
+  const playingIndex = playlist.findIndex(episode => episode.id === playingEpisode?.id);
+  const nextEpisode = playingIndex >= 0 ? playlist[playingIndex + 1] : null;
+  const previousEpisode = playingIndex > 0 ? playlist[playingIndex - 1] : null;
 
   // Studio workflow steps
   const studioSteps = [
@@ -167,8 +249,12 @@ export default function PodcastStudio() {
     { id: 'publish', label: 'Publish', icon: Globe, done: false },
   ];
 
-  if (user === undefined || (user && creator === undefined)) {
+  if (userPending || creatorLoading) {
     return <div className="min-h-screen bg-[#080810]" />;
+  }
+
+  if (userError || creatorError) {
+    return <div role="alert" className="p-8 text-amber-200">Could not load Podcast Studio. <button className="underline" onClick={() => userError ? refetchUser() : refetchCreator()}>Retry</button></div>;
   }
 
   if (!user) {
@@ -371,16 +457,24 @@ export default function PodcastStudio() {
               <h1 className="text-white font-black text-2xl">Recording Studio</h1>
               {podcasts.length > 0 && (
                 <select
-                  value={selectedPodcast?.id || ''}
+                  aria-label="Show for recording"
+                  value={studioPodcast?.id || ''}
+                  disabled={uploadingAudio || recorderBusy || saveEpisodeMutation.isPending}
                   onChange={e => setSelectedPodcast(podcasts.find(p => p.id === e.target.value) || null)}
                   className="bg-white/[0.04] border border-white/[0.08] rounded-xl px-4 py-2 text-white text-sm outline-none"
                 >
-                  <option value="">Select a show</option>
+                  <option value="" disabled>Select a show</option>
                   {podcasts.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
                 </select>
               )}
             </div>
 
+            {!studioPodcast ? (
+              <div className="space-y-3 rounded-xl border border-white/10 p-5 text-sm text-white/60">
+                <p>{isLoading ? 'Loading shows…' : 'Create a show before recording or uploading an episode.'}</p>
+                {!isLoading && <button className="text-amber-300 underline" onClick={() => openCreatePodcast()}>New Show</button>}
+              </div>
+            ) : <>
             {/* Workflow steps */}
             <div className="flex items-center gap-2">
               {studioSteps.map((step, i) => {
@@ -391,11 +485,12 @@ export default function PodcastStudio() {
                   <React.Fragment key={step.id}>
                     <button
                       onClick={() => setStudioTab(step.id)}
+                      disabled={uploadingAudio || recorderBusy || saveEpisodeMutation.isPending || (step.id === 'edit' && !recordedUrl) || (step.id === 'publish' && !editedData)}
                       className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-all ${
                         isActive ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                         : isDone ? 'bg-green-500/10 text-green-400 border border-green-500/20'
                         : 'bg-white/[0.03] text-white/30 border border-white/[0.06]'
-                      }`}
+                      } disabled:cursor-not-allowed disabled:opacity-50`}
                     >
                       <Icon className="w-3.5 h-3.5" /> {step.label}
                       {isDone && <span className="text-green-400 text-xs">✓</span>}
@@ -409,23 +504,30 @@ export default function PodcastStudio() {
             {/* Step content */}
             <div className="rounded-2xl border border-white/[0.06] bg-white/[0.02] p-6">
               {studioTab === 'record' && (
-                <StudioRecorder
-                  onRecordingReady={(url) => {
-                    setRecordedUrl(url);
-                    setTimeout(() => setStudioTab('edit'), 500);
-                  }}
-                />
+                <StudioRecorder onRecordingReady={receiveAudio} onBusyChange={setRecorderBusy} importPending={uploadingAudio} />
               )}
               {studioTab === 'edit' && (
                 <StudioAudioEditor
+                  key={recordedUrl}
                   audioUrl={recordedUrl}
                   onExport={(data) => { setEditedData(data); setStudioTab('publish'); }}
                 />
               )}
               {studioTab === 'publish' && (
                 <StudioPublisher
-                  podcast={selectedPodcast}
-                  onPublish={(data) => saveEpisodeMutation.mutate(data)}
+                  key={studioPodcast.id}
+                  episode={editedData}
+                  isSaving={saveEpisodeMutation.isPending}
+                  onPublish={data => {
+                    if (!recordedUrl || !editedData || saveEpisodeMutation.isPending) return;
+                    saveEpisodeMutation.mutate({
+                      ...data,
+                      podcast_id: studioPodcast.id,
+                      creator_id: creator.id,
+                      audio_url: recordedUrl,
+                      duration_seconds: editedData.duration_seconds || recordedDuration,
+                    });
+                  }}
                 />
               )}
             </div>
@@ -434,22 +536,15 @@ export default function PodcastStudio() {
             {studioTab === 'record' && (
               <div className="text-center">
                 <p className="text-white/20 text-sm mb-3">or upload an existing audio file</p>
-                <label className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl border border-white/[0.08] text-white/40 hover:text-white hover:border-white/20 text-sm cursor-pointer transition-colors">
-                  <Upload className="w-4 h-4" /> Upload Audio
-                  <input
-                    type="file" accept="audio/*" className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0]; if (!file) return;
-                      toast.loading('Uploading...');
-                      const result = await base44.integrations.Core.UploadFile({ file });
-                      toast.dismiss(); toast.success('Uploaded!');
-                      setRecordedUrl(result.file_url);
-                      setStudioTab('edit');
-                    }}
-                  />
+                <label className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl border border-white/[0.08] text-white/60 hover:text-white text-sm cursor-pointer transition-colors focus-within:ring-2 focus-within:ring-amber-400">
+                  <Upload className="w-4 h-4" /> {uploadingAudio ? 'Uploading audio…' : 'Upload Audio'}
+                  <input aria-label="Upload Audio" type="file" accept="audio/*,.m4a,.webm,.mp4" className="sr-only" disabled={uploadingAudio || recorderBusy} onChange={handleAudioUpload} />
                 </label>
+                {uploadingAudio && <p role="status" className="mt-2 text-sm text-amber-300">Preparing your audio for the studio…</p>}
+                {audioUploadError && <p role="alert" className="mt-2 text-sm text-red-300">{audioUploadError}</p>}
               </div>
             )}
+            </>}
           </motion.div>
         )}
 
@@ -512,7 +607,11 @@ export default function PodcastStudio() {
               </div>
             )}
 
-            {allEpisodes.length === 0 ? (
+            {episodesError ? (
+              <div role="alert" className="py-8 text-center text-amber-200">Could not load episodes. <button className="underline" onClick={() => refetchEpisodes()}>Retry</button></div>
+            ) : isLoading || episodesLoading ? (
+              <p role="status" className="py-8 text-center text-white/60">Loading episodes…</p>
+            ) : allEpisodes.length === 0 ? (
               <div className="text-center py-20 text-white/20">
                 <Layers className="w-12 h-12 mx-auto mb-4 opacity-30" />
                 <p>No episodes yet. Start recording in the Studio!</p>
@@ -530,34 +629,22 @@ export default function PodcastStudio() {
                     initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.03 }}
                     className="flex items-center gap-4 p-4 rounded-xl border border-white/[0.06] bg-white/[0.02] hover:bg-white/[0.04] transition-all group"
                   >
-                    <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-amber-900/40 to-orange-900/40 flex items-center justify-center shrink-0">
-                      {ep.cover_art_url ? <img src={ep.cover_art_url} className="w-full h-full rounded-xl object-cover" alt="" /> : <Headphones className="w-5 h-5 text-amber-400/50" />}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-0.5">
-                        <p className="text-white font-medium text-sm truncate">{ep.title}</p>
-                        {ep.is_published ? (
-                          <span className="text-green-400 text-xs bg-green-500/10 px-1.5 py-0.5 rounded-full border border-green-500/20">Live</span>
-                        ) : (
-                          <span className="text-amber-400 text-xs bg-amber-500/10 px-1.5 py-0.5 rounded-full border border-amber-500/20">Draft</span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-3 text-white/25 text-xs">
-                        {ep.duration_seconds && <span className="flex items-center gap-1"><Clock className="w-3 h-3" />{Math.round(ep.duration_seconds / 60)}m</span>}
-                        <span className="flex items-center gap-1"><Eye className="w-3 h-3" />{ep.play_count || 0} plays</span>
-                        {ep.episode_number && <span>Ep. {ep.episode_number}</span>}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        onClick={() => setPlayingEpisode(ep)}
-                        aria-label={`Play ${ep.title}`}
-                        title={`Play ${ep.title}`}
-                        className="w-9 h-9 rounded-xl border border-amber-400/30 bg-amber-500/15 hover:bg-amber-400 flex items-center justify-center text-amber-300 hover:text-black transition-all"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                      </button>
-                    </div>
+                    <EpisodeCard
+                      episode={ep}
+                      coverFallback={podcasts.find(podcast => podcast.id === ep.podcast_id)?.cover_art_url}
+                      isCurrent={playingEpisode?.id === ep.id}
+                      onPlay={() => {
+                        setPlaylist(filteredEpisodes.filter(episode => episode.audio_url));
+                        setPlayingEpisode(ep);
+                      }}
+                      isCreator
+                      actionsPending={episodeActionMutation.isPending}
+                      onEdit={() => setEditingEpisode(ep)}
+                      onTogglePublish={() => episodeActionMutation.mutate({ episode: ep, action: 'toggle' })}
+                      onDelete={() => {
+                        if (confirm('Delete this episode?')) episodeActionMutation.mutate({ episode: ep, action: 'delete' });
+                      }}
+                    />
                   </motion.div>
                 ))}
               </div>
@@ -636,7 +723,7 @@ export default function PodcastStudio() {
           <motion.div
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm"
-            onClick={() => setShowCreatePodcast(false)}
+            onClick={() => { if (!uploadingCover && !savePodcastMutation.isPending) setShowCreatePodcast(false); }}
           >
             <motion.div
               initial={{ scale: 0.92, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.92, opacity: 0 }}
@@ -671,30 +758,33 @@ export default function PodcastStudio() {
                   {podForm.cover_art_url
                     ? <div className="relative w-20 h-20 rounded-xl overflow-hidden">
                         <img src={podForm.cover_art_url} className="w-full h-full object-cover" alt="" />
-                        <button onClick={() => setPodForm(p => ({ ...p, cover_art_url: '' }))} className="absolute top-1 right-1 w-5 h-5 bg-black/70 rounded-full flex items-center justify-center text-white text-xs">×</button>
+                        <button aria-label="Remove show cover" disabled={uploadingCover || savePodcastMutation.isPending} onClick={() => setPodForm(p => ({ ...p, cover_art_url: '' }))} className="absolute top-1 right-1 w-5 h-5 bg-black/70 rounded-full flex items-center justify-center text-white text-xs">×</button>
                       </div>
-                    : <label className="w-20 h-20 border-2 border-dashed border-white/10 rounded-xl flex flex-col items-center justify-center cursor-pointer hover:border-amber-500/40 transition-colors">
-                        <Upload className="w-5 h-5 text-white/20" /><span className="text-white/20 text-xs mt-1">Upload</span>
-                        <input type="file" accept="image/*" className="hidden" onChange={handleCoverUpload} />
+                    : <label className="w-20 h-20 border-2 border-dashed border-white/10 rounded-xl flex flex-col items-center justify-center cursor-pointer hover:border-amber-500/40 transition-colors focus-within:ring-2 focus-within:ring-amber-400">
+                        {uploadingCover ? <Loader2 className="w-5 h-5 animate-spin text-amber-400" /> : <Upload className="w-5 h-5 text-white/40" />}
+                        <span className="text-white/50 text-xs mt-1">{uploadingCover ? 'Uploading…' : 'Upload'}</span>
+                        <input aria-label="Show cover art" type="file" accept="image/*" className="sr-only" disabled={uploadingCover || savePodcastMutation.isPending} onChange={handleCoverUpload} />
                       </label>
                   }
                   <p className="text-white/20 text-xs">Recommended 1400×1400px</p>
                 </div>
+                {uploadingCover && <p role="status" className="mt-2 text-sm text-amber-300">Uploading cover art…</p>}
+                {coverUploadError && <p role="alert" className="mt-2 text-sm text-red-300">{coverUploadError}</p>}
               </div>
 
-              <label className="flex items-center justify-between cursor-pointer">
+              <div className="flex items-center justify-between">
                 <span className="text-white/50 text-sm">Explicit Content</span>
-                <div onClick={() => setPodForm(p => ({ ...p, is_explicit: !p.is_explicit }))}
+                <button type="button" role="switch" aria-label="Explicit Content" aria-checked={podForm.is_explicit} onClick={() => setPodForm(p => ({ ...p, is_explicit: !p.is_explicit }))}
                   className={`w-10 h-6 rounded-full transition-colors ${podForm.is_explicit ? 'bg-red-500' : 'bg-white/10'} relative`}>
                   <div className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-transform ${podForm.is_explicit ? 'translate-x-5' : 'translate-x-1'}`} />
-                </div>
-              </label>
+                </button>
+              </div>
 
               <div className="flex gap-3">
-                <button onClick={() => setShowCreatePodcast(false)} className="flex-1 py-3 rounded-xl border border-white/10 text-white/50 hover:text-white text-sm transition-colors">Cancel</button>
+                <button disabled={uploadingCover || savePodcastMutation.isPending} onClick={() => setShowCreatePodcast(false)} className="flex-1 py-3 rounded-xl border border-white/10 text-white/50 hover:text-white text-sm transition-colors disabled:opacity-50">Cancel</button>
                 <button
                   onClick={() => savePodcastMutation.mutate(podForm)}
-                  disabled={!podForm.title.trim() || savePodcastMutation.isPending}
+                  disabled={!podForm.title.trim() || uploadingCover || savePodcastMutation.isPending}
                   className="flex-1 py-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-sm transition-colors disabled:opacity-50"
                 >
                   {savePodcastMutation.isPending ? 'Saving...' : editingPodcast ? 'Save Changes' : 'Create Show'}
@@ -705,18 +795,17 @@ export default function PodcastStudio() {
         )}
       </AnimatePresence>
 
+      {editingEpisode && (
+        <EpisodeUploadDialog key={editingEpisode.id} editEpisode={editingEpisode} onOpenChange={open => { if (!open) setEditingEpisode(null); }} />
+      )}
+
       {/* Audio Player */}
       {playingEpisode && (
         <PodcastAudioPlayer
           episode={playingEpisode}
-          onNext={() => {
-            const idx = allEpisodes.findIndex(e => e.id === playingEpisode.id);
-            if (idx < allEpisodes.length - 1) setPlayingEpisode(allEpisodes[idx + 1]);
-          }}
-          onPrev={() => {
-            const idx = allEpisodes.findIndex(e => e.id === playingEpisode.id);
-            if (idx > 0) setPlayingEpisode(allEpisodes[idx - 1]);
-          }}
+          coverFallback={podcasts.find(podcast => podcast.id === playingEpisode.podcast_id)?.cover_art_url}
+          onNext={nextEpisode ? () => setPlayingEpisode(nextEpisode) : undefined}
+          onPrev={previousEpisode ? () => setPlayingEpisode(previousEpisode) : undefined}
           onClose={() => setPlayingEpisode(null)}
         />
       )}

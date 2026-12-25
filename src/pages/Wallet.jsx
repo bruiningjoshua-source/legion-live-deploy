@@ -12,31 +12,27 @@ import {
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { motion } from 'framer-motion';
-import CurrencyPackages, { getVipTier, getNextVipTier, DENARII_PER_DOLLAR } from '@/components/wallet/CurrencyPackages';
+import CurrencyPackages, { getVipTier, getNextVipTier } from '@/components/wallet/CurrencyPackages';
 import GlassCard from '@/components/shared/GlassCard';
 import TermsOfServiceGate from '@/components/legal/TermsOfServiceGate';
 import CreatorEarningsHub from '@/components/monetization/CreatorEarningsHub';
 import { toast } from 'sonner';
 import formatCount from '@/components/shared/FormatCount';
-import RetryPaymentPanel from '@/components/wallet/RetryPaymentPanel';
-
-// Generate a unique token for checkout deduplication (not true CSRF — server validates via Stripe session)
-function generateCheckoutToken() {
-  return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2,14)}`;
-}
+import { PAID_LAUNCH_PAUSED } from '@/lib/paid-operations.mjs';
 
 export default function Wallet() {
   const [showTosGate, setShowTosGate] = useState(false);
-  const [tosAccepted, setTosAccepted] = useState(() => !!localStorage.getItem('tos_accepted'));
-  const [checkoutToken, setCheckoutToken] = useState(() => generateCheckoutToken());
+  const [checkout] = useState(() => {
+    const search = new URLSearchParams(window.location.search);
+    const session = search.get('session_id');
+    return search.get('success') === 'true' && /^cs_[a-zA-Z0-9_]+$/.test(session || '')
+      ? { session, startedAt: Date.now() } : null;
+  });
 
   // Handle successful purchase redirect
   useEffect(() => {
     const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.get('success') === 'true') {
-      toast.success('🎉 Purchase successful! Your Denarii have been added to your wallet.');
-      window.history.replaceState({}, '', window.location.pathname);
-    } else if (urlParams.get('cancelled') === 'true') {
+    if (urlParams.get('cancelled') === 'true') {
       toast.info('Purchase cancelled');
       window.history.replaceState({}, '', window.location.pathname);
     }
@@ -49,21 +45,32 @@ export default function Wallet() {
     queryKey: ['current-user'],
     queryFn: () => base44.auth.me()
   });
+  const { data: receipt, isError: receiptError } = useQuery({
+    queryKey: ['denarii-receipt', user?.email, checkout?.session],
+    queryFn: async () => {
+      const rows = await base44.entities.CurrencyPurchase.filter({
+        user_email: user.email, stripe_session_id: checkout.session, status: 'completed',
+      }, '-created_date', 1);
+      return rows[0] || null;
+    },
+    enabled: Boolean(user?.email && checkout),
+    refetchInterval: query => checkout && !query.state.data && Date.now() - checkout.startedAt < 120000 ? 3000 : false,
+  });
 
-  // Show the ToS gate only if the user has NEVER accepted — checks both the
-  // account record (durable) and localStorage (fast path). Declared AFTER `user`
-  // to avoid a temporal-dead-zone crash.
   useEffect(() => {
-    if (user === undefined) return; // wait for user to load
-    const acceptedOnAccount = user?.tos_accepted === true;
-    const acceptedLocally = !!localStorage.getItem('tos_accepted');
-    if (acceptedOnAccount) {
-      if (!acceptedLocally) localStorage.setItem('tos_accepted', 'true');
-      setTosAccepted(true);
-      return;
-    }
-    if (!acceptedLocally) setShowTosGate(true);
-  }, [user, tosAccepted]);
+    if (!receipt) return;
+    queryClient.invalidateQueries({ queryKey: ['wallet', user?.email] });
+    queryClient.invalidateQueries({ queryKey: ['currency-purchases', user?.email] });
+    const url = new URL(window.location.href);
+    url.searchParams.delete('success');
+    url.searchParams.delete('session_id');
+    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+  }, [receipt, queryClient, user?.email]);
+
+  const tosAccepted = user?.tos_accepted === true;
+  useEffect(() => {
+    setShowTosGate(Boolean(user?.id && !tosAccepted));
+  }, [user?.id, tosAccepted]);
 
   const { data: wallet, isLoading: walletLoading, refetch: refetchWallet } = useQuery({
     queryKey: ['wallet', user?.email],
@@ -104,23 +111,14 @@ export default function Wallet() {
 
   const purchaseMutation = useMutation({
     mutationFn: async (pkg) => {
+      if (!user?.id || !tosAccepted) throw new Error('Review the wallet terms before continuing.');
       // Check if running in iframe
       if (window.self !== window.top) {
         throw new Error('IFRAME_BLOCKED');
       }
 
-      // Generate fresh token per checkout to prevent replay
-      const token = generateCheckoutToken();
-      setCheckoutToken(token);
-
       const response = await base44.functions.invoke('createDenariiCheckout', {
         packageId: pkg.id,
-        denarii: pkg.denarii,
-        bonus: pkg.bonus || 0,
-        price: pkg.price,
-        packageName: pkg.name,
-        vipPoints: pkg.vipPoints || 0,
-        csrfToken: token
       });
 
       // Redirect to Stripe checkout
@@ -169,9 +167,9 @@ export default function Wallet() {
       <TermsOfServiceGate
         isOpen={showTosGate && !tosAccepted}
         onAccept={() => {
-          setTosAccepted(true);
+          queryClient.setQueryData(['current-user'], current => current?.id === user?.id
+            ? { ...current, tos_accepted: true } : current);
           setShowTosGate(false);
-          localStorage.setItem('tos_accepted', 'true');
         }}
         onDismiss={() => setShowTosGate(false)}
       />
@@ -228,7 +226,7 @@ export default function Wallet() {
                     {formatCount(wallet?.denarii_balance || 0)}
                   </div>
                   <p className="text-white/35 text-sm mt-1">
-                    Denarii · ≈ ${((wallet?.denarii_balance || 0) / DENARII_PER_DOLLAR).toFixed(2)} USD
+                    Denarii available to spend
                   </p>
                 </div>
               </div>
@@ -309,9 +307,19 @@ export default function Wallet() {
           </div>
 
           <TabsContent value="buy" className="mt-0">
+            {PAID_LAUNCH_PAUSED && <p role="status" className="mx-auto mb-4 max-w-3xl rounded-xl border border-amber-100/25 bg-amber-900/20 p-4 text-sm text-stone-100">
+              Denarii purchases are paused while payment settlement is verified. No checkout starts from this preview.
+            </p>}
+            {checkout && <p role="status" className="mx-auto mb-4 max-w-3xl rounded-xl border border-amber-100/25 bg-amber-900/20 p-4 text-sm text-stone-100">
+              {receipt ? 'Purchase confirmed. Your wallet has been credited.' : receiptError
+                ? 'We could not verify the wallet credit yet. Check History or contact support before buying again.'
+                : 'Waiting for your wallet credit. If Stripe charged you, check History before starting another purchase.'}
+            </p>}
             <CurrencyPackages 
-              onPurchase={purchaseMutation.mutate}
+              onPurchase={pack => tosAccepted ? purchaseMutation.mutate(pack) : setShowTosGate(Boolean(user?.id))}
               isProcessing={purchaseMutation.isPending}
+              checkoutLabel={PAID_LAUNCH_PAUSED ? 'Purchases paused' : !user ? 'Sign in to purchase Denarii' : !tosAccepted ? 'Review wallet terms' : null}
+              checkoutDisabled={PAID_LAUNCH_PAUSED || !user}
             />
           </TabsContent>
 
@@ -320,9 +328,6 @@ export default function Wallet() {
             {user && (
               <CreatorEarningsHub creatorId={user.email} />
             )}
-
-            {/* Retry failed/incomplete payments */}
-            {user?.email && <RetryPaymentPanel userEmail={user.email} />}
 
             <GlassCard>
               <div className="flex items-center gap-2 mb-6">
@@ -348,15 +353,15 @@ export default function Wallet() {
                             <ArrowDownRight className="w-6 h-6 text-green-400" />
                           </div>
                           <div>
-                            <p className="text-white font-medium">{purchase.package_name}</p>
+                            <p className="text-white font-medium">{purchase.metadata?.package_name || purchase.package_name || 'Denarii purchase'}</p>
                             <p className="text-white/40 text-xs">
                               {format(new Date(purchase.created_date), 'MMM d, yyyy h:mm a')}
                             </p>
                           </div>
                         </div>
                         <div className="text-right">
-                          <p className="text-green-400 font-bold text-lg">+{formatCount(purchase.denarii_amount + (purchase.bonus_denarii || 0))}</p>
-                          <p className="text-white/40 text-xs">${purchase.price_usd?.toFixed(2)}</p>
+                          <p className="text-green-400 font-bold text-lg">+{formatCount(Number(purchase.amount_denarii ?? (Number(purchase.denarii_amount || 0) + Number(purchase.bonus_denarii || 0))))}</p>
+                          <p className="text-white/40 text-xs">${Number(purchase.amount_usd ?? purchase.price_usd ?? 0).toFixed(2)}</p>
                         </div>
                       </motion.div>
                     ))}
@@ -391,7 +396,7 @@ export default function Wallet() {
                           </div>
                         </div>
                         <div className="text-right">
-                          <p className="text-amber-400 font-bold text-lg">-{formatCount(tx.total_as_value)}</p>
+                          <p className="text-amber-400 font-bold text-lg">-{formatCount(tx.amount_denarii ?? tx.total_as_value ?? 0)}</p>
                           <p className="text-white/40 text-xs">Denarii</p>
                         </div>
                       </motion.div>

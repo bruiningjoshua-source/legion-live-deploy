@@ -14,11 +14,9 @@
 [images]
   remote_images = ['^https://images\.igdb\.com/igdb/image/upload/(t_cover_big|t_720p)/[a-zA-Z0-9_-]+\.jpg$']
 
-# Stripe webhook background function (15-min timeout vs 10s default)
-# Netlify detects background functions automatically from the -background suffix
 [[redirects]]
   from = "/api/stripe-webhook"
-  to = "/.netlify/functions/legion-payments-background"
+  to = "/.netlify/functions/legion-payments-webhook"
   status = 200
 
 # Digital Asset Links for the Android TWA — must be served as-is (before SPA catch-all)

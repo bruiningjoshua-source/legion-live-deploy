@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import AudioLiveStage from '@/components/stream/AudioLiveStage';
+import BigoMultiPanel from '@/components/stream/BigoMultiPanel';
+import { DEFAULT_PANEL_SEATS, isPanelSeatCount } from '@/lib/panel-seats.mjs';
 import { base44 } from '@/api/base44Client';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -39,18 +41,18 @@ const getInitialPlatformType = () => {
 const getInitialTitle = () => {
   const params = new URLSearchParams(window.location.search);
   const gameTitle = params.get('gameTitle');
-  return gameTitle ? `Playing ${gameTitle}` : '';
+  return (params.get('title') || (gameTitle ? `Playing ${gameTitle}` : '')).slice(0, 100);
 };
 
-const getInitialCategory = () => {
+const isGamingEntry = () => {
   const params = new URLSearchParams(window.location.search);
-  return params.get('gameTitle') ? 'gaming' : '';
+  return params.get('mode') === 'gaming' || !!params.get('gameTitle') || params.get('screenShare') === 'true';
 };
 
 export default function GoLive() {
-  const [streamType, setStreamType] = useState('solo');
+  const [streamType, setStreamType] = useState(() => isGamingEntry() ? 'game_live' : 'solo');
   const [title, setTitle] = useState(getInitialTitle);
-  const [category, setCategory] = useState(getInitialCategory);
+  const [category, setCategory] = useState(() => isGamingEntry() ? 'gaming' : '');
   const [platformType] = useState(getInitialPlatformType);
   const [cameraStream, setCameraStream] = useState(null);
   const [hasPermissions, setHasPermissions] = useState(false);
@@ -67,11 +69,20 @@ export default function GoLive() {
   const [showGoalBar, setShowGoalBar] = useState(true);
   const [streamGoal, setStreamGoal] = useState(null);
   const [showOBS, setShowOBS] = useState(false);
-  const [seatCount, setSeatCount] = useState(4);
-  const [selectedGame, setSelectedGame] = useState(null);
+  const [seatCount, setSeatCount] = useState(DEFAULT_PANEL_SEATS);
+  const [selectedGame, setSelectedGame] = useState(() => {
+    const gameTitle = new URLSearchParams(window.location.search).get('gameTitle')?.trim();
+    return gameTitle ? { title: gameTitle } : null;
+  });
   const [showGameSelect, setShowGameSelect] = useState(false);
   const [gameDeviceMode, setGameDeviceMode] = useState('mobile');
+  const mounted = useRef(false);
   const videoRef = useRef(null);
+  const [panelCameraSurface, setPanelCameraSurface] = useState(null);
+  const bindPanelCamera = useCallback(video => {
+    videoRef.current = video;
+    setPanelCameraSurface(video?.parentElement ?? null);
+  }, []);
   const handedOffPreview = useRef(null);
   const startingStream = useRef(null);
   const previewScene = useRef(null);
@@ -110,12 +121,10 @@ export default function GoLive() {
   //   if (user && !hasPermissions && !cameraStream) requestCamera();
   // }, [user?.email]);
 
-  // Auto-open game select when switching to game_live  
   useEffect(() => {
-    if (streamType === 'game_live' && !selectedGame) {
-      setShowGameSelect(true);
-    }
-  }, [streamType]);
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   // Attach stream to video element
   useEffect(() => {
@@ -135,7 +144,10 @@ export default function GoLive() {
     };
   }, [cameraStream]);
 
-  useEffect(() => () => Orchestrator.shutdown(), []);
+  useEffect(() => () => {
+    stopMicLipSync();
+    Orchestrator.shutdown();
+  }, []);
 
   // Boot production engine when camera is ready
   useEffect(() => {
@@ -158,6 +170,10 @@ export default function GoLive() {
         video: streamType !== 'audio_live' && { facingMode: 'user' },
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
       });
+      if (!mounted.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       setCameraStream(stream);
       setHasPermissions(true);
       setPermissionDenied(false);
@@ -187,14 +203,19 @@ export default function GoLive() {
     const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
     setRequestingMedia(true);
     cameraStream.getTracks().forEach(track => track.stop());
+    const acceptPreview = stream => {
+      if (mounted.current) setCameraStream(stream);
+      else stream.getTracks().forEach(track => track.stop());
+    };
     try {
       const nextFacing = currentFacing === 'environment' ? 'user' : 'environment';
       const nextStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { exact: nextFacing } }, audio });
-      setCameraStream(nextStream);
+      acceptPreview(nextStream);
     } catch {
+      if (!mounted.current) return;
       try {
         const restoredStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: currentFacing }, audio });
-        setCameraStream(restoredStream);
+        acceptPreview(restoredStream);
         toast.info('No other camera is available.');
       } catch {
         setCameraStream(null);
@@ -214,7 +235,7 @@ export default function GoLive() {
       const trimmedTitle = (title.trim() || (selectedGame ? `Playing ${selectedGame.title}` : '')).trim();
       if (!trimmedTitle) throw new Error('Stream title is required');
       if (trimmedTitle.length > 100) throw new Error('Title must be under 100 characters');
-      const effectiveCategory = category || (streamType === 'game_live' ? 'gaming' : '');
+      const effectiveCategory = streamType === 'game_live' ? 'gaming' : category;
       if (!effectiveCategory) throw new Error('Please select a category');
 
       let creatorId = creator?.id;
@@ -252,6 +273,7 @@ export default function GoLive() {
          creator_id: creatorId,
          title: trimmedTitle.substring(0, 100),
          category: effectiveCategory,
+         ...(streamType === 'game_live' && selectedGame ? { game_name: selectedGame.title } : {}),
          stream_type: streamType === 'game_live' ? 'solo' : streamType,
          platform_type: platformType,
          status: 'scheduled',
@@ -262,6 +284,10 @@ export default function GoLive() {
        });
       startingStream.current = stream;
 
+      if (streamType === 'multi_panel') {
+        await base44.functions.invoke('liveRoomTools', { streamId: stream.id, action: 'panel_seat_count', value: seatCount });
+      }
+
       // Initialize ZegoCloud
       const userId = user.email.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 32);
       const tokenResponse = await base44.functions.invoke('generateZegoToken', {
@@ -271,9 +297,9 @@ export default function GoLive() {
       const { appId: ZEGO_APP_ID, token, serverUrl } = tokenResponse.data || {};
       if (!ZEGO_APP_ID || !token) throw new Error('Invalid token response');
 
-      const previewHasVideo = cameraStream?.getVideoTracks().some(track => track.readyState === 'live');
-      const previewHasAudio = cameraStream?.getAudioTracks().some(track => track.readyState === 'live');
-      const source = previewHasAudio && previewHasVideo !== isAudioOnly ? cameraStream : null;
+      const previewHasVideo = !!cameraStream?.getVideoTracks().some(track => track.readyState === 'live');
+      const previewHasAudio = !!cameraStream?.getAudioTracks().some(track => track.readyState === 'live');
+      const source = previewHasAudio && previewHasVideo === !isAudioOnly ? cameraStream : null;
       if (cameraStream && !source) {
         cameraStream.getTracks().forEach(t => t.stop());
         setCameraStream(null);
@@ -355,7 +381,25 @@ export default function GoLive() {
     ? (selectedGame || title.trim()) 
     : (title.trim() && category);
   const isAdmin = user?.role === 'admin';
+  const panelMode = streamType === 'multi_panel';
+  const studioBusy = goLiveMutation.isPending || requestingMedia;
+  const changePanelSeatCount = count => {
+    if (panelMode && !studioBusy && isPanelSeatCount(count) && count !== seatCount) setSeatCount(count);
+  };
   const canMonetize = isAdmin || hostSubscription?.status === 'active' || hostSubscription?.admin_activated;
+  const obsPanel = (
+    <AnimatePresence>
+      {showOBS && (
+        <OBSSetupPanel
+          user={user}
+          creator={creator}
+          initialTitle={title}
+          onClose={() => setShowOBS(false)}
+          onOpenRoom={stream => navigate(createPageUrl(`WatchStream?id=${stream.id}`))}
+        />
+      )}
+    </AnimatePresence>
+  );
 
   // ── Camera preview UI ──
   if (hasPermissions) {
@@ -379,12 +423,15 @@ export default function GoLive() {
           <div className="grid flex-1 content-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
             <section aria-label="Stream preview" className="relative isolate min-h-[min(420px,65dvh)] overflow-hidden rounded-2xl border border-white/10 bg-[#080808] lg:min-h-[min(640px,74dvh)]">
               {streamType === 'game_live' ? (
-                <div className="absolute inset-0 flex bg-[#171614]">
+                <div className="absolute inset-0 flex flex-col items-center gap-3 bg-[#171614] px-4 pb-4 pt-12">
                   <GameLivePreview
                     selectedGame={selectedGame}
                     deviceMode={gameDeviceMode}
                     onSelectGame={() => setShowGameSelect(true)}
                   />
+                  <video ref={videoRef} autoPlay playsInline muted aria-label="Private camera preview"
+                    className="h-24 max-w-full rounded-xl border border-white/10 object-contain sm:h-36"
+                    style={{ transform: 'scaleX(-1)' }} />
                 </div>
               ) : streamType === 'audio_live' ? (
                 <>
@@ -399,10 +446,23 @@ export default function GoLive() {
                   />
                   <video ref={videoRef} autoPlay playsInline muted className="hidden" />
                 </>
+              ) : panelMode ? (
+                <div className="absolute inset-x-0 bottom-8 top-12">
+                  <BigoMultiPanel
+                    previewVideoRef={bindPanelCamera}
+                    isPreview
+                    isHost
+                    hostCreator={{ display_name: user?.full_name || 'Host', avatar_url: user?.avatar_url }}
+                    seatCount={seatCount}
+                    onChangeSeatCount={changePanelSeatCount}
+                    seatCountDisabled={studioBusy}
+                  />
+                </div>
               ) : (
                 <video
                   ref={videoRef}
                   autoPlay playsInline muted
+                  aria-label="Private camera preview"
                   className="absolute inset-0 size-full object-contain"
                   style={{ transform: 'scaleX(-1)' }}
                 />
@@ -435,8 +495,12 @@ export default function GoLive() {
                         videoRef={videoRef}
                         toolTarget={toolTarget}
                         mirrored
-                        openPanel={activeTool === 'magic'}
-                        onPanelClose={() => setActiveTool(null)}
+                        previewCanvasTarget={panelMode ? panelCameraSurface : undefined}
+                        panelOpen={activeTool === 'magic'}
+                        onPanelOpenChange={open => {
+                          if (open) setShowBeauty(false);
+                          setActiveTool(current => open ? 'magic' : current === 'magic' ? null : current);
+                        }}
                         onSceneChange={scene => { previewScene.current = scene; }}
                       />
                     )}
@@ -516,12 +580,14 @@ export default function GoLive() {
               <div className="border-t border-white/10 pt-3">
                 <h3 className="mb-2 text-xs font-semibold text-white/80">Studio tools</h3>
                 {streamType === 'game_live' ? (
-                  <GameLiveToolbar onSelectGame={() => setShowGameSelect(true)} />
+                  <GameLiveToolbar onSelectGame={() => setShowGameSelect(true)} onOpenOBS={() => setShowOBS(true)}
+                    disabled={goLiveMutation.isPending || requestingMedia} />
                 ) : (
                   <GoLiveToolbar
                     activeTool={activeTool}
                     audioOnly={streamType === 'audio_live'}
-                    disabled={goLiveMutation.isPending}
+                    showSeats={panelMode}
+                    disabled={studioBusy}
                     onToolSelect={(tool) => {
                       if (tool === 'spin')      { setShowSpinWheel(true); return; }
                       if (tool === 'lottery')   { setShowLottery(true); return; }
@@ -548,6 +614,11 @@ export default function GoLive() {
                   />
                 )}
               </div>
+
+              {panelMode && activeTool === 'seats' && (
+                <SeatsPanel seats={seatCount} onSeatsChange={changePanelSeatCount} disabled={studioBusy}
+                  onClose={() => setActiveTool(null)} />
+              )}
 
               {/* Device mode toggle for Game LIVE */}
               {streamType === 'game_live' && (
@@ -616,16 +687,6 @@ export default function GoLive() {
 
         {/* Tool panel overlays */}
         <AnimatePresence>
-          {activeTool === 'seats' && (
-            <SeatsPanel
-              seats={seatCount}
-              onSeatsChange={setSeatCount}
-              onClose={() => setActiveTool(null)}
-            />
-          )}
-        </AnimatePresence>
-
-        <AnimatePresence>
           {activeTool === 'theme' && (
             <ThemePanel
               onClose={() => setActiveTool(null)}
@@ -672,16 +733,7 @@ export default function GoLive() {
           )}
         </AnimatePresence>
 
-        <AnimatePresence>
-          {showOBS && (
-            <OBSSetupPanel
-              user={user}
-              creator={creator}
-              onClose={() => setShowOBS(false)}
-              onStreamCreated={(stream) => navigate(createPageUrl(`WatchStream?id=${stream.id}`))}
-            />
-          )}
-        </AnimatePresence>
+        {obsPanel}
 
         {/* Game Select Panel */}
         <AnimatePresence>
@@ -726,8 +778,13 @@ export default function GoLive() {
             className="min-h-11 w-full rounded-xl bg-amber-300 px-4 text-sm font-semibold text-[#17120a] hover:bg-amber-200 disabled:opacity-50">
             {requestingMedia ? 'Waiting for browser permission…' : permissionDenied ? 'Try again' : 'Enable camera and microphone'}
           </button>
+          <button type="button" onClick={() => setShowOBS(true)} disabled={requestingMedia}
+            className="mt-2 min-h-11 w-full rounded-xl border border-white/15 px-4 text-sm font-semibold text-white/80 hover:bg-white/10 disabled:opacity-50">
+            Set up OBS instead
+          </button>
         </section>
       </div>
+      {obsPanel}
     </main>
   );
 }

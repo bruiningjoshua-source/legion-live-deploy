@@ -1,4 +1,5 @@
 import { supabase } from './supabaseCore';
+import { isPaidOperation } from '../paid-operations.mjs';
 
 // ---------------------------------------------------------------------------
 // Entity proxy – maps base44 entity SDK calls to Supabase table operations
@@ -249,8 +250,11 @@ const functions = {
       // to a Supabase edge function that doesn't exist (which 404s and hides
       // the actual cause).
       const msg = payload?.detail ? `${payload.error}: ${payload.detail}` : (payload?.error || `Request failed (${netlifyResponse.status})`);
+      if (payload?.code === 'PAID_LAUNCH_PAUSED') throw Object.assign(new Error(msg), { code: payload.code });
       throw new Error(msg);
     }
+
+    if (isPaidOperation(functionName)) throw new Error('The payment service is unavailable. Try again later.');
 
     // Only reach Supabase edge functions if Netlify was completely unreachable
     const { data, error } = await supabase.functions.invoke(functionName, {

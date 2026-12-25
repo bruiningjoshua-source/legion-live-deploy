@@ -42,6 +42,7 @@ import { toast } from 'sonner';
 import formatCount from '@/components/shared/FormatCount';
 import ScheduleManager from '@/components/creator/ScheduleManager';
 import PrivateReplayLibrary from '@/components/stream/PrivateReplayLibrary';
+import HostDashboardState from '@/components/shared/HostDashboardState';
 
 const REVIEW_STATUS_CONFIG = {
   pending: { icon: Clock, color: 'text-yellow-400', bg: 'bg-yellow-500/20', label: 'Under Review' },
@@ -62,12 +63,12 @@ export default function CreatorStudio() {
   const [filterStatus, setFilterStatus] = useState('all');
   const queryClient = useQueryClient();
 
-  const { data: user } = useQuery({
+  const { data: user, isPending: userPending, isError: userError, refetch: refetchUser } = useQuery({
     queryKey: ['current-user'],
     queryFn: () => base44.auth.me()
   });
 
-  const { data: creator } = useQuery({
+  const { data: creator, isLoading: creatorLoading, isError: creatorError, refetch: refetchCreator } = useQuery({
     queryKey: ['my-creator', user?.email],
     queryFn: async () => {
       const creators = await base44.entities.Creator.filter({ user_email: user.email }, null, 1);
@@ -76,7 +77,7 @@ export default function CreatorStudio() {
     enabled: !!user?.email
   });
 
-  const { data: videos = [], isLoading: videosLoading } = useQuery({
+  const { data: videos = [], isLoading: videosLoading, isError: videosError, refetch: refetchVideos } = useQuery({
     queryKey: ['studio-videos', creator?.id],
     queryFn: () => base44.entities.VlogVideo.filter({ creator_id: creator.id }, '-created_date', 100),
     enabled: !!creator?.id
@@ -87,15 +88,8 @@ export default function CreatorStudio() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['studio-videos'] });
       toast.success('Video deleted');
-    }
-  });
-
-  const updateMutation = useMutation({
-    mutationFn: ({ id, data }) => base44.entities.VlogVideo.update(id, data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['studio-videos'] });
-      toast.success('Video updated');
-    }
+    },
+    onError: () => toast.error('Could not delete the video. Try again.')
   });
 
   // Filter videos
@@ -115,7 +109,7 @@ export default function CreatorStudio() {
 
   // While the user query is still resolving, show a calm loader instead of
   // flashing the sign-in screen (which caused the clunky load).
-  if (user === undefined) {
+  if (userPending || creatorLoading) {
     return (
       <div className="ll-page-enter min-h-screen bg-[#050508] pb-20">
         <div className="max-w-2xl mx-auto px-4 pt-4">
@@ -135,7 +129,10 @@ export default function CreatorStudio() {
     );
   }
 
-  if (user === null) {
+  if (userError) return <HostDashboardState message="Could not load your account." onRetry={() => refetchUser()} />;
+  if (creatorError) return <HostDashboardState message="Could not load your channel." onRetry={() => refetchCreator()} />;
+
+  if (!user) {
     return (
       <div className="min-h-screen bg-[#050508] pb-12 flex items-center justify-center px-4">
         <div className="ll-panel p-8 text-center max-w-sm">
@@ -149,16 +146,14 @@ export default function CreatorStudio() {
     );
   }
 
-  if (creator === null) {
+  if (!creator) {
     return (
       <div className="min-h-screen bg-[#050508] pb-12 flex items-center justify-center px-4">
         <div className="ll-panel p-8 text-center max-w-sm">
           <Video className="w-10 h-10 text-amber-400 mx-auto mb-4" />
           <h2 className="text-xl text-white mb-2">Create your channel first</h2>
           <p className="text-white/50 text-sm mb-5">Creator Studio is available after you set up a public creator profile.</p>
-          <Link to={createPageUrl('CreatorOnboarding')}>
-            <button className="ll-btn ll-btn-primary w-full">Set up creator profile</button>
-          </Link>
+          <Link to={createPageUrl('CreatorOnboarding')} className="ll-btn ll-btn-primary w-full">Set up creator profile</Link>
         </div>
       </div>
     );
@@ -244,6 +239,8 @@ export default function CreatorStudio() {
                   <Skeleton key={i} className="h-24 rounded-xl bg-stone-800" />
                 ))}
               </div>
+            ) : videosError ? (
+              <HostDashboardState message="Could not load your videos." onRetry={() => refetchVideos()} />
             ) : filteredVideos.length > 0 ? (
               <div className="space-y-4">
                 {filteredVideos.map((video, i) => {
@@ -301,14 +298,9 @@ export default function CreatorStudio() {
                                           Edit Details
                                         </Link>
                                       </DropdownMenuItem>
-                                      <DropdownMenuItem asChild className="text-amber-100">
-                                        <Link to={createPageUrl(`VideoAnalytics?id=${video.id}`)}>
-                                          <BarChart3 className="w-4 h-4 mr-2" />
-                                          View Analytics
-                                        </Link>
-                                      </DropdownMenuItem>
                                       <DropdownMenuItem 
                                         onClick={() => deleteMutation.mutate(video.id)}
+                                        disabled={deleteMutation.isPending}
                                         className="text-red-400"
                                       >
                                         <Trash2 className="w-4 h-4 mr-2" />
@@ -363,14 +355,21 @@ export default function CreatorStudio() {
               <Card className="bg-stone-800/30 border-amber-600/20">
                 <CardContent className="py-16 text-center">
                   <Video className="w-16 h-16 text-amber-400/30 mx-auto mb-4" />
-                  <h3 className="text-xl text-amber-100 font-semibold mb-2">No Videos Yet</h3>
-                  <p className="text-amber-400/60 mb-6">Upload your first video to get started</p>
-                  <Link to={createPageUrl('VideoUpload')}>
-                    <Button className="bg-amber-600 hover:bg-amber-700">
-                      <Upload className="w-4 h-4 mr-2" />
-                      Upload Video
-                    </Button>
-                  </Link>
+                  {videos.length > 0 ? (
+                    <>
+                      <h3 className="text-xl text-amber-100 font-semibold mb-2">No matching videos</h3>
+                      <p className="text-amber-400/70 mb-6">Try another search or clear your filters.</p>
+                      <Button variant="outline" onClick={() => { setSearchQuery(''); setFilterStatus('all'); }}>Clear filters</Button>
+                    </>
+                  ) : (
+                    <>
+                      <h3 className="text-xl text-amber-100 font-semibold mb-2">No videos yet</h3>
+                      <p className="text-amber-400/70 mb-6">Upload your first video to get started.</p>
+                      <Button asChild className="bg-amber-600 hover:bg-amber-700">
+                        <Link to={createPageUrl('VideoUpload')}><Upload className="w-4 h-4 mr-2" />Upload Video</Link>
+                      </Button>
+                    </>
+                  )}
                 </CardContent>
               </Card>
             )}

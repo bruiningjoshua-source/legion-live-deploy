@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'framer-motion';
-import { Monitor, HelpCircle } from 'lucide-react';
+import { Gamepad2 } from 'lucide-react';
 
 export default function GameLivePreview({ selectedGame, deviceMode, onSelectGame }) {
   return (
@@ -15,46 +15,18 @@ export default function GameLivePreview({ selectedGame, deviceMode, onSelectGame
             <span className="text-3xl">{selectedGame.icon || '🎮'}</span>
           </div>
           <p className="text-white font-bold text-sm mb-1">{selectedGame.title}</p>
-          <button
-            onClick={onSelectGame}
-            className="text-cyan-400 text-xs font-medium"
-          >
-            Change game →
-          </button>
         </motion.div>
       ) : (
         <div className="text-center">
-          {deviceMode === 'mobile' ? (
-            <>
-              <p className="text-white/50 text-sm mb-2">After the live starts, viewers will see the screen of your phone.</p>
-              <button onClick={onSelectGame} className="text-cyan-400 text-xs font-semibold mt-4">
-                Select a game →
-              </button>
-            </>
-          ) : (
-            <>
-              {/* PC mode — QR scanner placeholder */}
-              <div className="w-48 h-48 mx-auto mb-4 relative">
-                <div className="absolute inset-0 rounded-xl" style={{
-                  background: 'linear-gradient(135deg, rgba(6,182,212,0.15), rgba(168,85,247,0.1))',
-                }}>
-                  <div className="absolute top-0 left-0 w-6 h-6 border-t-2 border-l-2 border-cyan-400 rounded-tl-lg" />
-                  <div className="absolute top-0 right-0 w-6 h-6 border-t-2 border-r-2 border-cyan-400 rounded-tr-lg" />
-                  <div className="absolute bottom-0 left-0 w-6 h-6 border-b-2 border-l-2 border-cyan-400 rounded-bl-lg" />
-                  <div className="absolute bottom-0 right-0 w-6 h-6 border-b-2 border-r-2 border-cyan-400 rounded-br-lg" />
-                </div>
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <Monitor className="w-10 h-10 text-white/20" />
-                </div>
-              </div>
-              <div className="flex items-center justify-center gap-1.5 text-white/40 text-xs">
-                <HelpCircle className="w-3.5 h-3.5" />
-                <span>Scan QR code of Legion LIVE Connector →</span>
-              </div>
-            </>
-          )}
+          <Gamepad2 className="mx-auto mb-3 size-8 text-amber-300" aria-hidden="true" />
+          <button type="button" onClick={onSelectGame} className="text-sm font-semibold text-amber-200">Select a game</button>
         </div>
       )}
+      <p className="mt-3 max-w-sm text-center text-sm text-white/65">
+        {deviceMode === 'mobile'
+          ? 'Go live starts your camera and microphone, not your mobile screen. Use OBS on a computer to stream gameplay directly.'
+          : 'Go live starts your camera and microphone. Select Tools → Share screen in the live room, or use OBS to stream gameplay directly.'}
+      </p>
     </div>
   );
 }
