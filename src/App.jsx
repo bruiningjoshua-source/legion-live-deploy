@@ -4,7 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClientInstance } from '@/lib/query-client'
 import NavigationTracker from '@/lib/NavigationTracker'
 import { pagesConfig } from './pages.config'
-import { BrowserRouter as Router, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { BrowserRouter as Router, Navigate, Route, Routes, Link, useLocation } from 'react-router-dom';
 import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/supabase/SupabaseAuthContext';
 import { MiniPlayerProvider } from '@/components/stream/MiniPlayerContext';
@@ -21,6 +21,32 @@ const MainPage = mainPageKey ? Pages[mainPageKey] : <></>;
 const LayoutWrapper = ({ children, currentPageName }) => Layout ?
   <Layout currentPageName={currentPageName}>{children}</Layout>
   : <>{children}</>;
+
+const guestPages = new Set(['Home', 'Explore', 'HelpAndInfo', 'CommunityGuidelines', 'PrivacyPolicy', 'TermsOfService']);
+
+function GuestSignInPrompt({ page }) {
+  const { pathname, search, hash } = useLocation();
+  const login = '/login?' + new URLSearchParams({ next: pathname + search + hash });
+  let message = 'Sign in to access this part of Legion Live.';
+  if (page.startsWith('Watch') || page === 'TheAmphitheatre' || page === 'Videos') {
+    message = 'Sign in to watch streams and videos.';
+  } else if (['GoLive', 'AffiliateGoLive', 'CreatorStudio'].includes(page)) {
+    message = 'Sign in to start a stream or use creator tools.';
+  } else if (page.startsWith('Affiliate') || ['Wallet', 'PPVEvents'].includes(page)) {
+    message = 'Sign in to use the marketplace, manage your wallet, or make purchases.';
+  }
+
+  return (
+    <section className="mx-auto max-w-md px-4 py-20 text-center text-white">
+      <h1 className="text-2xl font-bold">Sign in to continue</h1>
+      <p className="mb-6 mt-2 text-gray-300">{message}</p>
+      <Link to={login} className="inline-flex rounded-xl bg-amber-500 px-5 py-3 font-bold text-black hover:bg-amber-400">
+        Sign in
+      </Link>
+      <p className="mt-5"><Link to="/explore" className="text-gray-300 underline">Keep browsing</Link></p>
+    </section>
+  );
+}
 
 const AuthenticatedApp = () => {
   const location = useLocation();
@@ -55,10 +81,6 @@ const AuthenticatedApp = () => {
     );
   }
 
-  if (!isAuthenticated) {
-    return <Auth />;
-  }
-
   return (
     <>
       <Routes>
@@ -68,9 +90,10 @@ const AuthenticatedApp = () => {
           </LayoutWrapper>
         } />
         {Object.entries(Pages).map(([path, Page]) => {
+          const canBrowse = isAuthenticated || guestPages.has(path);
           const element = (
-            <LayoutWrapper currentPageName={path}>
-              <Page />
+            <LayoutWrapper currentPageName={canBrowse ? path : 'Guest'}>
+              {canBrowse ? <Page /> : <GuestSignInPrompt page={path} />}
             </LayoutWrapper>
           );
 
@@ -88,6 +111,7 @@ const AuthenticatedApp = () => {
         <Route path="/WatchHighlight" element={<Navigate to={{ pathname: '/highlights', search: location.search }} replace />} />
         <Route path="*" element={<PageNotFound />} />
       </Routes>
+      {isAuthenticated && <FloatingMiniPlayer />}
       {showOnboarding && user && (
         <OnboardingFlow user={user} onComplete={() => setShowOnboarding(false)} />
       )}
@@ -105,6 +129,11 @@ function AppRoutes() {
   return isAuthRoute(location.pathname) || isRecoveryRoute(location) ? <Auth /> : <AuthenticatedApp />;
 }
 
+function AppRoutes() {
+  const location = useLocation();
+  return isAuthRoute(location.pathname) || isRecoveryRoute(location) ? <Auth /> : <AuthenticatedApp />;
+}
+
 function App() {
 
   return (
@@ -114,7 +143,6 @@ function App() {
           <Router>
             <NavigationTracker />
             <AppRoutes />
-            <FloatingMiniPlayer />
           </Router>
           <Toaster />
         </MiniPlayerProvider>

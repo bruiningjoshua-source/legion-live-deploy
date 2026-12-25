@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth } from '@/lib/supabase/SupabaseAuthContext';
 import { supabase } from '@/lib/supabase/supabaseCore';
 
@@ -30,26 +30,24 @@ function destinationFor({ pathname, search, hash }) {
   return '/';
 }
 
+const focus = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-500';
+const field = 'w-full rounded-xl border border-gray-500 bg-[#17171a] px-4 py-3 text-white placeholder:text-zinc-400 ' + focus;
+const link = 'rounded text-gray-300 underline underline-offset-4 hover:text-white ' + focus;
+
+function Spinner() {
+  return <span aria-hidden="true" className="size-4 rounded-full border-2 border-current border-r-transparent motion-safe:animate-spin" />;
+}
+
 export default function Login() {
   const location = useLocation();
-  const navigate = useNavigate();
-  const { isAuthenticated, isLoadingAuth } = useAuth();
-  const isRecovery = isRecoveryRoute(location);
+  const [params] = useSearchParams();
+  const recovery = isRecoveryRoute(location);
+  const mode = recovery ? 'recovery' : params.get('mode');
   const destination = destinationFor(location);
-  const [email, setEmail]         = useState('');
-  const [password, setPassword]   = useState('');
-  const [isSignUp, setIsSignUp]   = useState(false);
-  const [isForgot, setIsForgot]   = useState(false);
-  const [loading, setLoading]     = useState(false);
-  const [error, setError]         = useState('');
-  const [resetSent, setResetSent] = useState(false);
-  const [confirmationPending, setConfirmationPending] = useState(false);
   const [recoveryStatus, setRecoveryStatus] = useState('checking');
-  const [newPassword, setNewPassword] = useState('');
-  const [resetComplete, setResetComplete] = useState(false);
 
   useEffect(() => {
-    if (!isRecovery) return;
+    if (!recovery) return;
     let active = true;
     const checkRecovery = async () => {
       try {
@@ -64,192 +62,210 @@ export default function Login() {
     };
     checkRecovery();
     return () => { active = false; };
-  }, [isRecovery]);
+  }, [recovery]);
 
-  const handleUpdatePassword = async (event) => {
+  return (
+    <AuthForm key={mode || 'signin'} forgot={mode === 'forgot'} signup={mode === 'signup'}
+      recovery={recovery} recoveryStatus={recoveryStatus} destination={destination} />
+  );
+}
+
+function AuthForm({ forgot, signup, recovery, recoveryStatus, destination }) {
+  const { isAuthenticated } = useAuth();
+  const [email, setEmail] = useState('');
+  const [emailMismatch, setEmailMismatch] = useState(false);
+  const [password, setPassword] = useState('');
+  const [visible, setVisible] = useState(false);
+  const [touched, setTouched] = useState({});
+  const [pending, setPending] = useState('');
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState('');
+  const emailRef = useRef(null);
+  const passwordRef = useRef(null);
+  const emailError = recovery ? '' : !email.trim() ? 'Enter your email address.' :
+    emailMismatch ? 'Enter a valid email address.' : '';
+  const passwordError = forgot ? '' : !password ? 'Enter your password.' :
+    (signup || recovery) && password.length < 6 ? 'Use at least 6 characters.' : '';
+
+  function authLink(mode) {
+    const params = new URLSearchParams();
+    if (destination !== '/') params.set('next', destination);
+    if (mode) params.set('mode', mode);
+    return params.size ? '/login?' + params : '/login';
+  }
+
+  async function submit(event) {
     event.preventDefault();
-    if (loading || recoveryStatus !== 'ready') return;
-    if (!newPassword || newPassword.length < 6) { setError('Password must be at least 6 characters'); return; }
-    setLoading(true); setError('');
-    try {
-      const { error } = await supabase.auth.updateUser({ password: newPassword });
-      if (error) throw error;
-      setResetComplete(true);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
+    if (pending || status || (recovery && recoveryStatus !== 'ready')) return;
+    setTouched({ email: true, password: true });
+    setError('');
+    if (emailError || passwordError) {
+      (emailError ? emailRef : passwordRef).current.focus();
+      return;
     }
-  };
 
-  const callbackUrl = () => {
-    const url = new URL('/login', window.location.origin);
-    if (destination !== '/') url.searchParams.set('next', destination);
-    return url.href;
-  };
-
-  const handleSubmit = async (event) => {
-    event.preventDefault();
-    if (loading) return;
-    setLoading(true); setError('');
+    setPending('form');
     try {
-      if (isForgot) {
-        const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      if (recovery) {
+        const result = await supabase.auth.updateUser({ password });
+        if (result.error) throw result.error;
+        setStatus('Password updated. Redirecting…');
+        window.location.replace('/');
+      } else if (forgot) {
+        const result = await supabase.auth.resetPasswordForEmail(email.trim(), {
           redirectTo: `${window.location.origin}/login?type=recovery`,
         });
-        if (error) throw error;
-        setResetSent(true);
-      } else if (isSignUp) {
-        const { data, error } = await supabase.auth.signUp({
-          email, password, options: { emailRedirectTo: callbackUrl() },
-        });
-        if (error) throw error;
-        if (!data.session) setConfirmationPending(true);
+        if (result.error) throw result.error;
+        setStatus('If an account exists for that address, check your email for a reset link.');
       } else {
-        const { error } = await supabase.auth.signInWithPassword({ email, password });
-        if (error?.code === 'email_not_confirmed') setConfirmationPending(true);
-        else if (error) throw error;
+        const credentials = { email: email.trim(), password };
+        const result = signup ? await supabase.auth.signUp({ ...credentials, options: { emailRedirectTo: new URL(authLink(), window.location.origin).href } }) :
+          await supabase.auth.signInWithPassword(credentials);
+        if (result.error?.code === 'email_not_confirmed') {
+          setStatus('Check your email for a link to confirm your account.');
+          return;
+        }
+        if (result.error) throw result.error;
+        if (result.data.session) {
+          setStatus('Signed in. Redirecting…');
+          window.location.replace(destination);
+        } else {
+          setStatus('Check your email for a link to confirm your account.');
+        }
       }
     } catch (err) {
-      setError(err.message);
+      setError(err.message || 'Something went wrong. Please try again.');
     } finally {
-      setLoading(false);
+      setPending('');
     }
-  };
+  }
 
-  const handleGoogleSignIn = async () => {
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: callbackUrl() },
-    });
-    if (error) setError(error.message);
-  };
+  async function signInWithGoogle() {
+    if (pending || status) return;
+    setPending('google');
+    setError('');
+    try {
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: new URL(authLink(), window.location.origin).href },
+      });
+      if (error) throw error;
+      if (!data.url) throw new Error('Google sign-in is unavailable. Please try again.');
+    } catch (err) {
+      setError(err.message || 'Google sign-in failed. Please try again.');
+      setPending('');
+    }
+  }
 
-  if (!isRecovery && !isForgot && !confirmationPending && isAuthenticated) {
+  if (isAuthenticated && !recovery && !forgot && !status && !pending) {
     return <Navigate to={destination} replace />;
   }
 
+  const showEmailError = touched.email && emailError;
+  const showPasswordError = touched.password && passwordError;
+  const primary = recovery ? 'Set New Password' : forgot ? 'Send Reset Link' : signup ? 'Create Account' : 'Sign In';
+  const working = recovery ? 'Updating password…' : forgot ? 'Sending reset link…' : signup ? 'Creating account…' : 'Signing in…';
+
   return (
-    <div className="min-h-screen bg-black flex items-center justify-center px-4">
+    <main className="flex min-h-screen items-center justify-center bg-[#050508] px-4 py-8 text-white">
       <div className="w-full max-w-sm">
-        <div className="text-center mb-8">
-          <h1 className="text-3xl font-black text-white mb-1">LEGION LIVE</h1>
-          <p className="text-white/40 text-sm">
-            {isRecovery || isForgot ? 'Reset your password' : isSignUp ? 'Create your account' : 'Sign in to your account'}
+        <header className="mb-8 text-center">
+          <h1 className="mb-1 text-3xl font-black">LEGION LIVE</h1>
+          <p className="text-sm text-gray-400">
+            {recovery ? 'Choose a new password' : forgot ? 'Reset your password' : signup ? 'Create your account' : 'Sign in to your account'}
           </p>
+        </header>
+
+        <div aria-live="polite" className="text-sm text-red-400">
+          {error && <p className="mb-4">{error}</p>}
+        </div>
+        <div role="status" className="text-sm text-gray-300">
+          {status && <p className="mb-4">{status}</p>}
         </div>
 
-        {isRecovery ? (
-          <div className="space-y-4">
-            {resetComplete ? (
-              <div className="text-center space-y-3">
-                <div className="text-4xl">✅</div>
-                <p className="text-white font-semibold">Password updated!</p>
-                <button type="button" onClick={() => window.location.replace('/')} className="text-amber-400 text-sm">
-                  Continue to Legion Live
-                </button>
-              </div>
-            ) : recoveryStatus === 'checking' ? (
-              <p role="status" className="text-white/60 text-sm text-center">Checking your reset link…</p>
-            ) : recoveryStatus === 'invalid' ? (
-              <div className="text-center space-y-3">
-                <p role="alert" className="text-red-400 text-sm">This reset link is invalid or expired.</p>
-                <button type="button" className="text-amber-400 text-sm" onClick={() => {
-                  setIsForgot(true);
-                  navigate('/login', { replace: true });
-                }}>Request a new reset link</button>
-              </div>
-            ) : (
-              <form className="space-y-4" onSubmit={handleUpdatePassword}>
-                <p className="text-white/60 text-sm text-center">Choose your new password</p>
-                <input type="password" placeholder="New password (min 6 chars)" value={newPassword}
-                  required minLength={6} autoComplete="new-password" aria-label="New password"
-                  onChange={e=>setNewPassword(e.target.value)}
-                  className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/20 text-white placeholder-white/40 focus:outline-none focus:border-amber-500" />
-                {error && <p role="alert" className="text-red-400 text-sm text-center">{error}</p>}
-                <button type="submit" disabled={loading}
-                  className="w-full py-3 rounded-xl bg-amber-500 text-black font-bold text-sm hover:bg-amber-400 transition-colors disabled:opacity-50">
-                  {loading ? 'Updating…' : 'Set New Password'}
-                </button>
-              </form>
-            )}
+        {recovery && recoveryStatus === 'checking' ? (
+          <p role="status" className="text-center text-sm text-gray-300">Checking your reset link…</p>
+        ) : recovery && recoveryStatus === 'invalid' ? (
+          <div className="space-y-3 text-center text-sm">
+            <p role="alert" className="text-red-400">This reset link is invalid or expired.</p>
+            <Link className={link} to={authLink('forgot')}>Request a new reset link</Link>
           </div>
-        ) : resetSent || confirmationPending ? (
-          <div className="text-center space-y-4">
-            <div className="w-14 h-14 rounded-full bg-green-500/20 flex items-center justify-center mx-auto">
-              <span className="text-2xl">✉️</span>
-            </div>
-            <p role="status" className="text-white font-semibold">Check your email</p>
-            <p className="text-white/50 text-sm">{resetSent
-              ? <>If an account exists for <strong>{email}</strong>, you’ll receive a reset link.</>
-              : <>Confirm <strong>{email}</strong> using the link in your email, then sign in.</>}
-            </p>
-            <button onClick={() => {
-              setIsForgot(false); setResetSent(false); setIsSignUp(false); setConfirmationPending(false); setPassword('');
-            }}
-              className="w-full text-white/40 text-sm text-center mt-2">
-              Back to sign in
-            </button>
-          </div>
-          ) : (
-          <form className="space-y-4" onSubmit={handleSubmit}>
-            <input
-              type="email" placeholder="Email address" value={email}
-              required autoComplete="email" aria-label="Email address" disabled={loading || isLoadingAuth}
-              onChange={e => setEmail(e.target.value)}
-              className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/20 text-white
-                placeholder-white/40 focus:outline-none focus:border-amber-500"
-            />
-            {!isForgot && (
-              <input
-                type="password" placeholder="Password" value={password}
-                required autoComplete={isSignUp ? 'new-password' : 'current-password'} aria-label="Password"
-                disabled={loading || isLoadingAuth} onChange={e => setPassword(e.target.value)}
-                className="w-full px-4 py-3 rounded-xl bg-white/10 border border-white/20 text-white
-                  placeholder-white/40 focus:outline-none focus:border-amber-500"
-              />
+        ) : (
+          <form noValidate onSubmit={submit} aria-busy={Boolean(pending)} className="space-y-4">
+            {!recovery && (
+              <div>
+                <label htmlFor="auth-email" className="mb-2 block text-sm font-medium">Email address</label>
+                <input id="auth-email" name="email" ref={emailRef} type="email" autoComplete="email"
+                  required aria-required="true" aria-invalid={Boolean(showEmailError)}
+                  aria-describedby={showEmailError ? 'auth-email-error' : undefined}
+                  value={email} onBlur={() => setTouched(current => ({ ...current, email: true }))}
+                  onChange={event => {
+                    setEmail(event.target.value);
+                    setEmailMismatch(event.target.validity.typeMismatch);
+                  }} className={field} />
+                {showEmailError && <p id="auth-email-error" className="mt-2 text-sm text-red-400">{emailError}</p>}
+              </div>
             )}
-            {error && <p role="alert" className="text-red-400 text-sm text-center">{error}</p>}
-
-            {isForgot ? (
-              <>
-                <button type="submit" disabled={loading || isLoadingAuth}
-                  className="w-full py-3 rounded-xl bg-amber-500 text-black font-bold text-sm
-                    hover:bg-amber-400 transition-colors disabled:opacity-50">
-                  {loading ? 'Sending…' : 'Send Reset Link'}
-                </button>
-                <button type="button" disabled={loading} onClick={() => { setIsForgot(false); setError(''); }}
-                  className="w-full text-white/40 text-sm text-center">
-                  Back to sign in
-                </button>
-              </>
-            ) : (
-              <>
-                <button type="submit" disabled={loading || isLoadingAuth}
-                  className="w-full py-3 rounded-xl bg-amber-500 text-black font-bold text-sm
-                    hover:bg-amber-400 transition-colors disabled:opacity-50">
-                  {loading ? 'Please wait…' : isSignUp ? 'Create Account' : 'Sign In'}
-                </button>
-                <button type="button" onClick={handleGoogleSignIn} disabled={loading || isLoadingAuth}
-                  className="w-full py-3 rounded-xl bg-white text-black font-bold text-sm
-                    hover:bg-gray-100 transition-colors">
-                  Continue with Google
-                </button>
-                {!isSignUp && (
-                  <button type="button" disabled={loading} onClick={() => { setIsForgot(true); setError(''); }}
-                    className="w-full text-white/40 text-sm text-center">
-                    Forgot password?
+            {!forgot && (
+              <div>
+                <label htmlFor="auth-password" className="mb-2 block text-sm font-medium">
+                  {recovery ? 'New password' : 'Password'}
+                </label>
+                <div className="relative">
+                  <input id="auth-password" name="password" ref={passwordRef} type={visible ? 'text' : 'password'}
+                    autoComplete={recovery || signup ? 'new-password' : 'current-password'}
+                    required aria-required="true" aria-invalid={Boolean(showPasswordError)}
+                    aria-describedby={showPasswordError ? 'auth-password-error' : undefined}
+                    value={password} onBlur={() => setTouched(current => ({ ...current, password: true }))}
+                    onChange={event => setPassword(event.target.value)} className={field + ' pr-24'} />
+                  <button type="button" aria-label="Show password" aria-pressed={visible} aria-controls="auth-password"
+                    onClick={() => setVisible(current => !current)}
+                    className={'absolute inset-y-1 right-2 rounded-lg px-3 text-sm text-gray-300 hover:text-white ' + focus}>
+                    {visible ? 'Hide' : 'Show'}
                   </button>
-                )}
-                <button type="button" disabled={loading} onClick={() => { setIsSignUp(v => !v); setError(''); }}
-                  className="w-full text-white/40 text-sm text-center">
-                  {isSignUp ? 'Already have an account? Sign in' : "Don't have an account? Sign up"}
-                </button>
-              </>
+                </div>
+                {showPasswordError && <p id="auth-password-error" className="mt-2 text-sm text-red-400">{passwordError}</p>}
+              </div>
+            )}
+            <button type="submit" disabled={Boolean(pending || status)} aria-busy={pending === 'form'}
+              className={'flex w-full items-center justify-center gap-3 rounded-xl bg-amber-500 px-4 py-3 text-sm font-bold text-black hover:bg-amber-400 disabled:opacity-70 ' + focus}>
+              {pending === 'form' && <Spinner />}
+              {pending === 'form' ? working : primary}
+            </button>
+            {!forgot && !recovery && (
+              <button type="button" onClick={signInWithGoogle} disabled={Boolean(pending || status)}
+                aria-busy={pending === 'google'}
+                className={'flex w-full items-center gap-3 rounded-xl border border-zinc-700 bg-[#1a1a1d] px-4 py-3 text-sm font-semibold text-white hover:bg-zinc-800 disabled:opacity-70 ' + focus}>
+                {pending === 'google' ? <Spinner /> : <img src="/google-g.svg" width="24" height="24" alt="" />}
+                {pending === 'google' ? 'Opening Google…' : 'Continue with Google'}
+              </button>
             )}
           </form>
         )}
+
+        {!recovery && (
+          <div className="mt-4 space-y-3 text-center text-sm text-gray-400">
+            {!forgot && !signup && <p><Link className={link} to={authLink('forgot')}>Forgot password?</Link></p>}
+            <p>
+              {!forgot && (signup ? 'Already have an account? ' : "Don't have an account? ")}
+              <Link className={link} to={authLink(forgot || signup ? undefined : 'signup')}>
+                {forgot ? 'Back to sign in' : signup ? 'Sign in' : 'Sign up'}
+              </Link>
+            </p>
+          </div>
+        )}
+
+        {!recovery && (
+          <p className="mt-5 text-center text-sm">
+            <Link className={link} to="/">Browse as a guest</Link>
+          </p>
+        )}
+
+        <nav aria-label="Legal" className="mt-6 flex justify-center gap-4 text-sm">
+          <Link className={link} to="/privacy-policy">Privacy Policy</Link>
+          <Link className={link} to="/terms-of-service">Terms of Service</Link>
+        </nav>
       </div>
-    </div>
+    </main>
   );
 }
