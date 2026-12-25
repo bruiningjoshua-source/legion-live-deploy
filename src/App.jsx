@@ -4,7 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClientInstance } from '@/lib/query-client'
 import NavigationTracker from '@/lib/NavigationTracker'
 import { pagesConfig } from './pages.config'
-import { BrowserRouter as Router, Route, Routes } from 'react-router-dom';
+import { BrowserRouter as Router, Route, Routes, useLocation } from 'react-router-dom';
 import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/supabase/SupabaseAuthContext';
 import { MiniPlayerProvider } from '@/components/stream/MiniPlayerContext';
@@ -23,6 +23,7 @@ const LayoutWrapper = ({ children, currentPageName }) => Layout ?
   : <>{children}</>;
 
 const AuthenticatedApp = () => {
+  const { pathname, search } = useLocation();
   const { isLoadingAuth, isAuthenticated, user } = useAuth();
 
   const [showDailyReward, setShowDailyReward] = React.useState(false);
@@ -54,12 +55,20 @@ const AuthenticatedApp = () => {
     );
   }
 
-  // Unauthenticated: show login page regardless of path
+  if (pathname.toLowerCase() === '/auth' && new URLSearchParams(search).get('type') === 'recovery') {
+    return <Auth />;
+  }
+
+  // Legal pages are available before sign-in.
   if (!isAuthenticated) {
     return (
-      <Routes>
-        <Route path="*" element={<Auth />} />
-      </Routes>
+      <React.Suspense fallback={<p role="status">Loading…</p>}>
+        <Routes>
+          <Route path="/privacy-policy" element={<Pages.PrivacyPolicy />} />
+          <Route path="/terms-of-service" element={<Pages.TermsOfService />} />
+          <Route path="*" element={<Auth />} />
+        </Routes>
+      </React.Suspense>
     );
   }
 
