@@ -1,3 +1,6 @@
+import { useAuth } from '@/lib/supabase/SupabaseAuthContext';
+import { listGuestCreators, listGuestStreams } from '@/lib/guestCatalog';
+import { useSearchParams } from 'react-router-dom';
 import React, { useState, useMemo, useCallback } from 'react';
 import { base44 } from '@/api/base44Client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -48,31 +51,26 @@ const streamTypes = [
 ];
 
 export default function Explore() {
+  const { isAuthenticated } = useAuth();
+  const [params, setParams] = useSearchParams();
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState('streams');
-  const [searchQuery, setSearchQuery] = useState('');
+  const searchQuery = params.get('q') ?? '';
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [selectedType, setSelectedType] = useState('all');
   const [sortBy, setSortBy] = useState('viewers');
-  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
 
-  const { data: streams = [], isLoading: streamsLoading } = useQuery({
-    queryKey: ['streams-explore'],
-    queryFn: () => base44.entities.Stream.filter({ status: 'live', platform_type: 'legion_live' }, '-viewer_count', 50),
+  const { data: streams = [], isLoading: streamsLoading, isError: streamsError } = useQuery({
+    queryKey: isAuthenticated ? ['streams-explore'] : ['guest-streams', 50],
+    queryFn: () => !isAuthenticated ? listGuestStreams(50) : base44.entities.Stream.filter({ status: 'live', platform_type: 'legion_live' }, '-viewer_count', 50),
     staleTime: 8 * 1000,
     refetchInterval: 12 * 1000,
     retry: 1
   });
 
-  const { data: recordedVideos = [] } = useQuery({
-    queryKey: ['recorded-videos'],
-    queryFn: () => base44.entities.VlogVideo.filter({ is_published: true }, '-view_count', 30),
-    staleTime: 5 * 60 * 1000
-  });
-
-  const { data: creators = [], isLoading: creatorsLoading } = useQuery({
-    queryKey: ['creators-explore'],
-    queryFn: () => base44.entities.Creator.list('-follower_count', 50),
+  const { data: creators = [], isLoading: creatorsLoading, isError: creatorsError } = useQuery({
+    queryKey: isAuthenticated ? ['creators-explore'] : ['guest-creators'],
+    queryFn: () => !isAuthenticated ? listGuestCreators() : base44.entities.Creator.list('-follower_count', 50),
     staleTime: 5 * 60 * 1000 // 5 minutes
   });
 
@@ -127,7 +125,9 @@ export default function Explore() {
   const handleRefresh = useCallback(async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['streams-explore'] }),
-      queryClient.invalidateQueries({ queryKey: ['creators-explore'] })
+      queryClient.invalidateQueries({ queryKey: ['creators-explore'] }),
+      queryClient.invalidateQueries({ queryKey: ['guest-streams'] }),
+      queryClient.invalidateQueries({ queryKey: ['guest-creators'] })
     ]);
     toast.success('Refreshed');
   }, [queryClient]);
@@ -158,7 +158,7 @@ export default function Explore() {
               <input
                 placeholder="Search streams, creators…"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => setParams(e.target.value ? { q: e.target.value } : {}, { replace: true })}
                 className="ll-input pl-11 h-11"
                 style={{ paddingLeft: '2.75rem' }}
               />
@@ -248,6 +248,8 @@ export default function Explore() {
                   <Skeleton key={i} className="aspect-[9/16] rounded-2xl bg-white/5" />
                 ))}
               </div>
+            ) : streamsError ? (
+              <p role="status" className="py-8 text-sm text-gray-300">Live listings are temporarily unavailable.</p>
             ) : filteredStreams.length > 0 ? (
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
                 {filteredStreams.map((stream, i) => (
@@ -259,7 +261,7 @@ export default function Explore() {
                 <Radio className="w-16 h-16 text-red-500/30 mx-auto mb-4" />
                 <h3 className="text-white font-semibold text-lg mb-2">No Streams Found</h3>
                 <p className="text-white/50 mb-6">Try adjusting your filters or check back later</p>
-                <PremiumButton onClick={() => { setSelectedCategory('all'); setSelectedType('all'); setSearchQuery(''); }}>
+                <PremiumButton onClick={() => { setSelectedCategory('all'); setSelectedType('all'); setParams({}, { replace: true }); }}>
                   Clear Filters
                 </PremiumButton>
               </GlassCard>
@@ -273,6 +275,8 @@ export default function Explore() {
                   <Skeleton key={i} className="h-64 rounded-2xl bg-white/5" />
                 ))}
               </div>
+            ) : creatorsError ? (
+              <p role="status" className="py-8 text-sm text-gray-300">Creator listings are temporarily unavailable.</p>
             ) : filteredCreators.length > 0 ? (
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-4">
                 {filteredCreators.map((creator, i) => (

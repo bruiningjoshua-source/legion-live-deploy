@@ -174,12 +174,11 @@ export default function Navbar({ user, wallet, currentPageName, onOpenShieldMenu
               </DropdownMenuContent>
             </DropdownMenu>
           ) : (
-            <button
-              onClick={() => base44.auth.redirectToLogin(window.location.href)}
-              className="bg-[#e1a33a] text-black hover:bg-[#f0bb5c] font-semibold text-sm px-4 h-9 rounded-lg transition-all active:scale-95"
+            <Link to="/login"
+              className="bg-[#e1a33a] text-black hover:bg-[#f0bb5c] font-semibold text-sm px-4 h-9 inline-flex items-center rounded-lg transition-all active:scale-95"
             >
               Sign In
-            </button>
+            </Link>
           )}
         </div>
       </div>

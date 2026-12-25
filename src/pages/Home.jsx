@@ -1,3 +1,5 @@
+import { useAuth } from '@/lib/supabase/SupabaseAuthContext';
+import { listGuestStreams } from '@/lib/guestCatalog';
 import React, { useState, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { base44 } from '@/api/base44Client';
@@ -24,11 +26,12 @@ const stagger = { hidden:{}, show:{ transition:{ staggerChildren:0.04 } } };
 const item    = { hidden:{ opacity:0, y:10 }, show:{ opacity:1, y:0, transition:{ duration:0.25 } } };
 
 export default function Home() {
+  const { isAuthenticated } = useAuth();
   const [cat, setCat] = useState('All');
 
-  const { data: streams = [], isLoading } = useQuery({
-    queryKey:['streams-home'],
-    queryFn: () => base44.entities.Stream.filter({ status:'live', platform_type: 'legion_live' }, '-viewer_count', 30),
+  const { data: streams = [], isLoading, isError } = useQuery({
+    queryKey: isAuthenticated ? ['streams-home'] : ['guest-streams', 30],
+    queryFn: () => !isAuthenticated ? listGuestStreams(30) : base44.entities.Stream.filter({ status:'live', platform_type: 'legion_live' }, '-viewer_count', 30),
     staleTime: 10_000,
     refetchInterval: 15_000,
     retry: 1,
@@ -37,6 +40,7 @@ export default function Home() {
   const { data: user } = useQuery({
     queryKey:['current-user'],
     queryFn: () => base44.auth.me(),
+    enabled: isAuthenticated,
     retry: false,
   });
 
@@ -56,16 +60,17 @@ export default function Home() {
             {new Date().toLocaleDateString('en-US',{ weekday:'long' }).toUpperCase()} · {streams.length > 0 ? `${streams.length} LIVE` : 'LIVE'}
           </p>
           <h1 className="ll-display text-[28px] text-white">
-            {user?.full_name ? `Hey, ${user.full_name.split(' ')[0]}` : 'Legion Live'}
+            {isAuthenticated && user?.full_name ? `Hey, ${user.full_name.split(' ')[0]}` : 'Legion Live'}
             <span className="ll-gold-text">.</span>
           </h1>
+          {!isAuthenticated && <p className="mt-2 text-sm text-gray-300">Browse Legion Live as a guest. Sign in to watch, go live, or make purchases.</p>}
         </div>
       </div>
 
       {/* ── Hub grid ───────────────────────────────────────────── */}
       <div className="px-4 mb-6">
         <div className="grid grid-cols-3 gap-2">
-          {HUBS.map((hub, i) => (
+          {HUBS.map(hub => (
             <Link key={hub.name} to={createPageUrl(hub.path)}>
               <motion.div
                 whileTap={{ scale: 0.93 }}
@@ -132,6 +137,8 @@ export default function Home() {
               <div key={i} className="aspect-[9/16] ll-skeleton rounded-xl" />
             ))}
           </div>
+        ) : isError ? (
+          <p role="status" className="py-8 text-sm text-gray-300">Live listings are temporarily unavailable.</p>
         ) : filtered.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-center">
             <div className="w-14 h-14 rounded-2xl ll-card flex items-center justify-center mb-3">

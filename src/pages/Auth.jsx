@@ -189,6 +189,12 @@ function AuthForm({ forgot, signup, recovery }) {
           </div>
         )}
 
+        {!recovery && (
+          <p className="mt-5 text-center text-sm">
+            <Link className={link} to="/">Browse as a guest</Link>
+          </p>
+        )}
+
         <nav aria-label="Legal" className="mt-6 flex justify-center gap-4 text-sm">
           <Link className={link} to="/privacy-policy">Privacy Policy</Link>
           <Link className={link} to="/terms-of-service">Terms of Service</Link>

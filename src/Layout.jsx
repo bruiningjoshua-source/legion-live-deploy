@@ -1,3 +1,4 @@
+import { useAuth } from '@/lib/supabase/SupabaseAuthContext';
 import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import { base44 } from '@/api/base44Client';
 import { useQuery } from '@tanstack/react-query';
@@ -74,20 +75,19 @@ export default function Layout({ children, currentPageName }) {
     OfflineService.init();
   }, []);
 
-  // Layout is only rendered when user is authenticated (App.jsx gates this).
-  // Skip redundant base44.auth.isAuthenticated() — trust the parent auth context.
-  const isAuthenticated = true;
+  const { isAuthenticated } = useAuth();
 
   useEffect(() => {
-    // Show loading screen on fresh app load; suppress on navigations within session
+    // The signed-in intro includes shortcuts that need an account.
+    if (!isAuthenticated) return;
     const sessionKey = window.__legionSessionStarted;
     if (!sessionKey) {
       window.__legionSessionStarted = true;
       setShowLoadingScreen(true);
     }
-  }, []);
+  }, [isAuthenticated]);
 
-  const { data: user, refetch: refetchUser } = useQuery({
+  const { data: currentUser, refetch: refetchUser } = useQuery({
     queryKey: ['current-user'],
     queryFn: () => base44.auth.me(),
     enabled: isAuthenticated,
@@ -96,6 +96,8 @@ export default function Layout({ children, currentPageName }) {
     refetchOnMount: false,
     retry: 1
   });
+
+  const user = isAuthenticated ? currentUser : null;
 
   useEffect(() => {
     // Show the age gate on startup for any signed-in, non-admin user who
@@ -222,14 +224,14 @@ export default function Layout({ children, currentPageName }) {
         )}
       </AnimatePresence>
       
-      {showTutorial && (
+      {showTutorial && user && (
         <GettingStartedTutorial 
           onComplete={handleTutorialComplete} 
           onDismiss={handleTutorialComplete} 
         />
       )}
       
-      <ShieldMenu isOpen={showShieldMenu} onClose={() => setShowShieldMenu(false)} />
+      <ShieldMenu isGuest={!isAuthenticated} isOpen={showShieldMenu} onClose={() => setShowShieldMenu(false)} />
       
       {showAgeVerification && user && user.role !== 'admin' && (
         <AgeVerificationGate 

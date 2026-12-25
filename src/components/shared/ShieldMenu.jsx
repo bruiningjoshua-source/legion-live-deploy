@@ -51,7 +51,7 @@ const sections = [
   },
 ];
 
-export default function ShieldMenu({ isOpen, onClose }) {
+export default function ShieldMenu({ isOpen, onClose, isGuest }) {
   return (
     <AnimatePresence>
       {isOpen && (
@@ -94,6 +94,7 @@ export default function ShieldMenu({ isOpen, onClose }) {
                 </div>
                 <button
                   onClick={onClose}
+                  aria-label="Close navigation menu"
                   className="w-8 h-8 rounded-xl flex items-center justify-center text-white/40 hover:text-white hover:bg-white/[0.08] transition-all"
                 >
                   <X className="w-4 h-4" />
@@ -140,13 +141,19 @@ export default function ShieldMenu({ isOpen, onClose }) {
                   </div>
                   <span className="text-sm font-medium">Help & Support</span>
                 </Link>
-                <button onClick={() => { base44.auth.logout('/'); onClose(); }}
-                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-red-400/70 hover:text-red-400 hover:bg-red-400/[0.07] transition-all">
-                  <div className="w-7 h-7 rounded-lg bg-white/[0.05] flex items-center justify-center">
-                    <LogOut className="w-3.5 h-3.5 text-red-400" />
-                  </div>
-                  <span className="text-sm font-medium">Sign Out</span>
-                </button>
+                {isGuest ? (
+                  <Link to="/login" onClick={onClose} className="block rounded-xl px-3 py-2.5 text-sm font-medium text-amber-400 hover:bg-white/[0.07]">
+                    Sign in
+                  </Link>
+                ) : (
+                  <button onClick={() => { base44.auth.logout('/'); onClose(); }}
+                    className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-red-400/70 hover:text-red-400 hover:bg-red-400/[0.07] transition-all">
+                    <div className="w-7 h-7 rounded-lg bg-white/[0.05] flex items-center justify-center">
+                      <LogOut className="w-3.5 h-3.5 text-red-400" />
+                    </div>
+                    <span className="text-sm font-medium">Sign Out</span>
+                  </button>
+                )}
                 <p className="text-center text-white/10 text-[10px] tracking-[0.2em] uppercase pt-2">
                   Legion Live · v1.0
                 </p>
