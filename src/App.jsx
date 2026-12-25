@@ -4,12 +4,12 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { queryClientInstance } from '@/lib/query-client'
 import NavigationTracker from '@/lib/NavigationTracker'
 import { pagesConfig } from './pages.config'
-import { BrowserRouter as Router, Route, Routes, Link, useLocation } from 'react-router-dom';
+import { BrowserRouter as Router, Navigate, Route, Routes, Link, useLocation } from 'react-router-dom';
 import PageNotFound from './lib/PageNotFound';
 import { AuthProvider, useAuth } from '@/lib/supabase/SupabaseAuthContext';
 import { MiniPlayerProvider } from '@/components/stream/MiniPlayerContext';
 import FloatingMiniPlayer from '@/components/stream/FloatingMiniPlayer';
-import Auth from './pages/Auth';
+import Auth, { isAuthRoute, isRecoveryRoute } from './pages/Auth';
 import DailyLoginReward from '@/components/rewards/DailyLoginReward';
 import OnboardingFlow from '@/components/onboarding/OnboardingFlow';
 
@@ -25,6 +25,8 @@ const LayoutWrapper = ({ children, currentPageName }) => Layout ?
 const guestPages = new Set(['Home', 'Explore', 'HelpAndInfo', 'CommunityGuidelines', 'PrivacyPolicy', 'TermsOfService']);
 
 function GuestSignInPrompt({ page }) {
+  const { pathname, search, hash } = useLocation();
+  const login = '/login?' + new URLSearchParams({ next: pathname + search + hash });
   let message = 'Sign in to access this part of Legion Live.';
   if (page.startsWith('Watch') || page === 'TheAmphitheatre' || page === 'Videos') {
     message = 'Sign in to watch streams and videos.';
@@ -38,7 +40,7 @@ function GuestSignInPrompt({ page }) {
     <section className="mx-auto max-w-md px-4 py-20 text-center text-white">
       <h1 className="text-2xl font-bold">Sign in to continue</h1>
       <p className="mb-6 mt-2 text-gray-300">{message}</p>
-      <Link to="/login" className="inline-flex rounded-xl bg-amber-500 px-5 py-3 font-bold text-black hover:bg-amber-400">
+      <Link to={login} className="inline-flex rounded-xl bg-amber-500 px-5 py-3 font-bold text-black hover:bg-amber-400">
         Sign in
       </Link>
       <p className="mt-5"><Link to="/explore" className="text-gray-300 underline">Keep browsing</Link></p>
@@ -47,7 +49,7 @@ function GuestSignInPrompt({ page }) {
 }
 
 const AuthenticatedApp = () => {
-  const { pathname, search } = useLocation();
+  const location = useLocation();
   const { isLoadingAuth, isAuthenticated, user } = useAuth();
 
   const [showDailyReward, setShowDailyReward] = React.useState(false);
@@ -79,10 +81,6 @@ const AuthenticatedApp = () => {
     );
   }
 
-  if (pathname.toLowerCase() === '/auth' && new URLSearchParams(search).get('type') === 'recovery') {
-    return <Auth />;
-  }
-
   return (
     <>
       <Routes>
@@ -109,8 +107,8 @@ const AuthenticatedApp = () => {
             </React.Fragment>
           );
         })}
-        <Route path="/login" element={<Auth />} />
-        <Route path="/auth" element={<Auth />} />
+        <Route path="/watch-highlight" element={<Navigate to={{ pathname: '/highlights', search: location.search }} replace />} />
+        <Route path="/WatchHighlight" element={<Navigate to={{ pathname: '/highlights', search: location.search }} replace />} />
         <Route path="*" element={<PageNotFound />} />
       </Routes>
       {isAuthenticated && <FloatingMiniPlayer />}
@@ -127,6 +125,11 @@ const AuthenticatedApp = () => {
 };
 
 
+function AppRoutes() {
+  const location = useLocation();
+  return isAuthRoute(location.pathname) || isRecoveryRoute(location) ? <Auth /> : <AuthenticatedApp />;
+}
+
 function App() {
 
   return (
@@ -135,7 +138,7 @@ function App() {
         <MiniPlayerProvider>
           <Router>
             <NavigationTracker />
-            <AuthenticatedApp />
+            <AppRoutes />
           </Router>
           <Toaster />
         </MiniPlayerProvider>
